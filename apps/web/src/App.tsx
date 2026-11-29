@@ -57,6 +57,7 @@ import { filePreviewHref } from "./lib/file-preview";
 import { pairingReturnPath } from "./lib/pairing";
 import FilePreviewPage from "./FilePreviewPage";
 import AntigravityPage from "./AntigravityPage";
+import SwarmBoardPage from "./SwarmBoardPage";
 import DshPage from "./DshPage";
 import { BrandSvgDefs } from "./ui/BrandMark";
 import { Dock } from "./ui/Dock";
@@ -292,6 +293,7 @@ function LiveApp({ health }: { health: Health }) {
           <Route path="/pair" element={<Navigate to="/antigravity" replace />} />
           <Route path="/threads" element={<LiveThreadIndex connection={connection} />} />
           <Route path="/dsh-workspace/*" element={<DshPage />} />
+          <Route path="/antigravity/:conversationId/swarm" element={<SwarmBoardPage />} />
           <Route path="/antigravity/*" element={<AntigravityPage />} />
           <Route path="/threads/:threadId" element={<LiveThreadPage connection={connection} health={health} onOpenPending={() => setPendingOpen(true)} />} />
           <Route path="/markdown-preview" element={<FilePreviewPage />} />
@@ -338,6 +340,7 @@ function DemoApp() {
           <Route path="/pair" element={<PairPage demo />} />
           <Route path="/threads" element={<ThreadIndex />} />
           <Route path="/dsh-workspace/*" element={<DshPage demo />} />
+          <Route path="/antigravity/:conversationId/swarm" element={<SwarmBoardPage />} />
           <Route path="/antigravity/*" element={<AntigravityPage demo />} />
           <Route path="/threads/:threadId" element={<ThreadPage connection={connection} onOpenPending={() => setPendingOpen(true)} />} />
           <Route path="/pending" element={<PendingPage />} />

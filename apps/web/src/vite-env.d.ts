@@ -21,5 +21,6 @@ interface Window {
   FangcunAndroidAppearance?: {
     isSystemNight(): boolean;
     setSystemBars(darkIcons: boolean, background: string): void;
+    setImmersiveFullscreen?(enabled: boolean, orientation?: "auto" | "landscape" | "portrait"): void;
   };
 }

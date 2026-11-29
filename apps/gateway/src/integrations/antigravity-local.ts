@@ -14,6 +14,7 @@ import { projectAntigravityMedia, provenGeneratedPaths } from "./antigravity-med
 import { AntigravityQueueManager } from "./antigravity-queue.js";
 import { projectTrajectoryUsage, projectQuotaGroups, projectLegacyModelQuotas } from "./antigravity-usage.js";
 import { AntigravityAcpBackend } from "./antigravity-acp.js";
+import { readAntigravitySwarm } from "./antigravity-swarm.js";
 
 const exec = promisify(execFile);
 const SERVICE = "/exa.language_server_pb.LanguageServerService/";
@@ -1316,6 +1317,9 @@ export function registerAntigravityLocal(
   app.get("/api/v1/antigravity/workspaces", async () => ({ data: await backend.workspaces() }));
   app.get("/api/v1/antigravity/conversations/:id/usage", async request => ({
     data: await backend.usage(idSchema.parse((request.params as Obj).id), (request.query as Obj).quota !== "0"),
+  }));
+  app.get("/api/v1/antigravity/conversations/:id/swarm", async (request) => ({
+    data: await readAntigravitySwarm(idSchema.parse((request.params as Obj).id)),
   }));
   app.post("/api/v1/antigravity/conversations", async (request) => {
     const body = createSchema.parse(request.body);

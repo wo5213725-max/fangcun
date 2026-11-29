@@ -9,6 +9,7 @@ import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
@@ -41,6 +42,7 @@ import android.webkit.WebViewClient;
 import android.webkit.URLUtil;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
@@ -53,7 +55,9 @@ import com.google.zxing.integration.android.IntentResult;
 import org.json.JSONObject;
 import org.json.JSONException;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
 
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -94,6 +98,10 @@ public final class MainActivity extends Activity {
     private WebView webView;
     private WebView dshView;
     private LinearLayout rootView;
+    private FrameLayout fullscreenContainer;
+    private View customFullscreenView;
+    private WebChromeClient.CustomViewCallback customViewCallback;
+    private boolean webImmersiveFullscreen;
     private LinearLayout fallbackNavigation;
     private TextView fallbackTasks;
     private TextView fallbackDsh;
@@ -353,7 +361,16 @@ public final class MainActivity extends Activity {
         fallbackNavigation.setVisibility(View.GONE);
         root.addView(fallbackNavigation, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(48)));
-        setContentView(root);
+        FrameLayout outer = new FrameLayout(this);
+        outer.setBackgroundColor(savedBg);
+        outer.addView(root, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        fullscreenContainer = new FrameLayout(this);
+        fullscreenContainer.setBackgroundColor(Color.BLACK);
+        fullscreenContainer.setVisibility(View.GONE);
+        outer.addView(fullscreenContainer, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        setContentView(outer);
     }
 
     private TextView fallbackItem(String label, Runnable action) {
@@ -427,6 +444,29 @@ public final class MainActivity extends Activity {
                     Toast.makeText(MainActivity.this, R.string.no_file_picker, Toast.LENGTH_SHORT).show();
                 }
                 return true;
+            }
+
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (customFullscreenView != null) {
+                    if (callback != null) callback.onCustomViewHidden();
+                    return;
+                }
+                customFullscreenView = view;
+                customViewCallback = callback;
+                if (fullscreenContainer != null) {
+                    fullscreenContainer.removeAllViews();
+                    fullscreenContainer.addView(view, new FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                    fullscreenContainer.setVisibility(View.VISIBLE);
+                }
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR);
+                applyImmersiveSystemBars(true);
+            }
+
+            @Override
+            public void onHideCustomView() {
+                exitCustomFullscreenView();
             }
         });
 
@@ -1385,6 +1425,27 @@ public final class MainActivity extends Activity {
                 configureEdgeToEdge();
             });
         }
+
+        @JavascriptInterface
+        public void setImmersiveFullscreen(boolean enabled, String orientation) {
+            runOnUiThread(() -> {
+                if (activityDestroyed || isFinishing() || isDestroyed()) return;
+                webImmersiveFullscreen = enabled;
+                if (enabled) {
+                    if ("landscape".equals(orientation)) {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                    } else if ("portrait".equals(orientation)) {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                    } else {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR);
+                    }
+                    applyImmersiveSystemBars(true);
+                } else {
+                    setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+                    applyImmersiveSystemBars(false);
+                }
+            });
+        }
     }
 
     private void dispatchVoiceEvent(String jsonPayload) {
@@ -2277,7 +2338,50 @@ public final class MainActivity extends Activity {
         handleBackNavigation();
     }
 
+    private void exitCustomFullscreenView() {
+        if (customFullscreenView != null && fullscreenContainer != null) {
+            fullscreenContainer.removeView(customFullscreenView);
+            fullscreenContainer.setVisibility(View.GONE);
+        }
+        customFullscreenView = null;
+        if (customViewCallback != null) {
+            WebChromeClient.CustomViewCallback cb = customViewCallback;
+            customViewCallback = null;
+            cb.onCustomViewHidden();
+        }
+        if (!webImmersiveFullscreen) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            applyImmersiveSystemBars(false);
+        }
+    }
+
+    private void applyImmersiveSystemBars(boolean immersive) {
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
+                getWindow(), getWindow().getDecorView());
+        if (immersive) {
+            controller.setSystemBarsBehavior(
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsetsCompat.Type.systemBars());
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars());
+            configureEdgeToEdge();
+        }
+    }
+
     private void handleBackNavigation() {
+        if (customFullscreenView != null) {
+            exitCustomFullscreenView();
+            return;
+        }
+        if (webImmersiveFullscreen) {
+            webImmersiveFullscreen = false;
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+            applyImmersiveSystemBars(false);
+            if (webView != null) {
+                webView.evaluateJavascript("window.dispatchEvent(new Event('fangcun-exit-fullscreen'))", null);
+            }
+            return;
+        }
         if (dshSelected) {
             WebBackForwardList history = dshView.copyBackForwardList();
             int previous = history.getCurrentIndex() - 1;

@@ -4,7 +4,7 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 export function Dock({ pendingCount }: { pendingCount: number }) {
   const location = useLocation();
   const navigate = useNavigate();
-  if (/^\/(?:threads|antigravity|dsh-workspace)\/[^/]+$/u.test(location.pathname)) return null;
+  if (/^\/(?:threads|antigravity|dsh-workspace)\/[^/]+(?:\/|$)/u.test(location.pathname)) return null;
   if (/^\/(?:file-preview|markdown-preview|pair)(?:\/|$)/u.test(location.pathname)) return null;
 
   const params = new URLSearchParams(location.search);

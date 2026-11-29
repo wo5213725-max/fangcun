@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from "react";
-import { ArrowLeft, Download, FileText, Minus, Plus } from "lucide-react";
+import { ArrowLeft, Download, FileText } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -7,6 +7,7 @@ import { filePreviewHref, filePreviewTarget, type FilePreviewTarget } from "./li
 import { normalizeChatMarkdown } from "./lib/chat-markdown";
 import { normalizeAntigravityMarkdown } from "./lib/antigravity-markdown";
 import { PdfPreview } from "./PdfPreview";
+import { MediaViewer } from "./ui/MediaViewer";
 import { maintainTimelinePosition } from "./lib/timeline-position";
 import { previewEntryKey, readPreviewEntry, writePreviewEntry } from "./lib/preview-entry";
 import { parseSourceStatus, sourceStatusMessage, versionChanged, type SourceStatus } from "./lib/source-status";
@@ -229,6 +230,45 @@ export default function FilePreviewPage() {
     else navigate("/antigravity", { replace: true });
   };
 
+  const notices = (
+    <>
+      {currentHealth?.disconnected && <div className="file-preview-source-notice" role="status">源文件状态暂时无法连接，已载入内容的状态无法核实。</div>}
+      {blocked && currentHealth?.status && <div className="file-preview-source-notice is-error" role="alert">{sourceStatusMessage(currentHealth.status)}</div>}
+      {!blocked && currentHealth?.changed && <div className="file-preview-source-notice" role="status">源文件已更新，当前仍显示先前内容。 <button type="button" onClick={refreshFile}>刷新文件</button></div>}
+      {!blocked && htmlError && <div className="file-preview-source-notice is-error" role="alert">{htmlError} <button type="button" onClick={refreshFile}>刷新页面</button></div>}
+      {saveState.status === "saving" && <div className="file-preview-source-notice" role="status">{saveState.message}</div>}
+      {saveState.status === "saved" && <div className="file-preview-source-notice is-success" role="status">{saveState.message}{saveState.downloadId && typeof window.FangcunAndroidDownloads?.openSaved === "function" ? <button type="button" onClick={() => window.FangcunAndroidDownloads?.openSaved(saveState.downloadId!)}>用手机打开</button> : null}</div>}
+      {saveState.status === "error" && <div className="file-preview-source-notice is-error" role="alert">{saveState.message}</div>}
+      {saveState.status === "legacy-shell" && <div className="file-preview-source-notice" role="status">{saveState.message} <Link to="/settings">去更新</Link></div>}
+    </>
+  );
+
+  const hasNotices = Boolean(
+    currentHealth?.disconnected
+    || (blocked && currentHealth?.status)
+    || (!blocked && currentHealth?.changed)
+    || (!blocked && htmlError)
+    || saveState.status !== "idle",
+  );
+
+  if (displayTarget && (displayTarget.kind === "image" || displayTarget.kind === "video")) {
+    return (
+      <section className="file-preview-page is-cinema">
+        <MediaViewer
+          key={`${entryKey}-${refreshVersion}`}
+          target={displayTarget}
+          initialZoom={zoom}
+          onZoomChange={setZoom}
+          onBack={goBack}
+          onDownload={handleDownload}
+          saving={saveState.status === "saving"}
+          notices={hasNotices ? notices : undefined}
+          blocked={blocked}
+        />
+      </section>
+    );
+  }
+
   return (
     <section className="file-preview-page">
       <header className="file-preview-header">
@@ -249,23 +289,11 @@ export default function FilePreviewPage() {
               <button type="button" className={sourceMode ? "active" : ""} onClick={() => setSourceMode(true)}>源码</button>
             </div>}
             {target.kind === "html" && <button type="button" onClick={refreshFile} disabled={blocked} aria-label="刷新 HTML 文件">刷新页面</button>}
-            {target.kind === "image" && <div className="file-preview-zoom" role="group" aria-label="图片缩放">
-              <button type="button" onClick={() => setZoom((value) => Math.max(0.5, Number((value - 0.25).toFixed(2))))} disabled={zoom <= 0.5} aria-label="缩小图片"><Minus /></button>
-              <span>{Math.round(zoom * 100)}%</span>
-              <button type="button" onClick={() => setZoom((value) => Math.min(3, Number((value + 0.25).toFixed(2))))} disabled={zoom >= 3} aria-label="放大图片"><Plus /></button>
-            </div>}
           </div>
-          {currentHealth?.disconnected && <div className="file-preview-source-notice" role="status">源文件状态暂时无法连接，已载入内容的状态无法核实。</div>}
-          {blocked && currentHealth?.status && <div className="file-preview-source-notice is-error" role="alert">{sourceStatusMessage(currentHealth.status)}</div>}
-          {!blocked && currentHealth?.changed && <div className="file-preview-source-notice" role="status">源文件已更新，当前仍显示先前内容。 <button type="button" onClick={refreshFile}>刷新文件</button></div>}
-          {!blocked && htmlError && <div className="file-preview-source-notice is-error" role="alert">{htmlError} <button type="button" onClick={refreshFile}>刷新页面</button></div>}
-          {saveState.status === "saving" && <div className="file-preview-source-notice" role="status">{saveState.message}</div>}
-          {saveState.status === "saved" && <div className="file-preview-source-notice is-success" role="status">{saveState.message}{saveState.downloadId && typeof window.FangcunAndroidDownloads?.openSaved === "function" ? <button type="button" onClick={() => window.FangcunAndroidDownloads?.openSaved(saveState.downloadId!)}>用手机打开</button> : null}</div>}
-          {saveState.status === "error" && <div className="file-preview-source-notice is-error" role="alert">{saveState.message}</div>}
-          {saveState.status === "legacy-shell" && <div className="file-preview-source-notice" role="status">{saveState.message} <Link to="/settings">去更新</Link></div>}
+          {notices}
           <main className="file-preview-body" ref={body}>
             <div className="file-preview-content" style={{ visibility: blocked ? "hidden" : "visible" }} aria-hidden={blocked || undefined}>
-              {displayTarget && <PreviewContent key={`${entryKey}-${refreshVersion}`} entryKey={entryKey} target={displayTarget} sourceMode={sourceMode} zoom={zoom} textDocument={textDocument} textError={textError} childPosition={childPosition} onHtmlError={setHtmlError} />}
+              {displayTarget && <PreviewContent key={`${entryKey}-${refreshVersion}`} entryKey={entryKey} target={displayTarget} sourceMode={sourceMode} textDocument={textDocument} textError={textError} childPosition={childPosition} onHtmlError={setHtmlError} />}
             </div>
           </main>
         </>}
@@ -273,23 +301,16 @@ export default function FilePreviewPage() {
   );
 }
 
-function PreviewContent({ target, sourceMode, zoom, textDocument, textError, childPosition, onHtmlError, entryKey }: {
+function PreviewContent({ target, sourceMode, textDocument, textError, childPosition, onHtmlError, entryKey }: {
   entryKey: string;
   target: FilePreviewTarget;
   sourceMode: boolean;
-  zoom: number;
   textDocument: TextDocument | null;
   textError: string | null;
   childPosition: React.RefObject<{ pdfPage?: number; pdfZoom?: number; htmlTop?: number; htmlLeft?: number }>;
   onHtmlError: (message: string) => void;
 }) {
-  const [imageFailed, setImageFailed] = useState(false);
   const location = useLocation();
-  useEffect(() => { setImageFailed(false); }, [target.previewSource]);
-  if (target.kind === "image") {
-    if (imageFailed) return <PreviewState error message="图片读取失败，请下载原文件查看。" />;
-    return <div className="file-preview-image-wrap"><div className="file-preview-image-sizer" style={{ width: `${zoom * 100}%` }}><img className="file-preview-image" src={target.previewSource} alt={target.name} onError={() => setImageFailed(true)} /></div></div>;
-  }
   if (target.kind === "markdown" || target.kind === "text") {
     if (textError) return <PreviewState error message={textError} />;
     if (textDocument === null) return <PreviewState message="正在读取文件…" />;

@@ -18,6 +18,7 @@ import {
   RefreshCw,
   Search,
   Sparkles,
+  Users,
   X,
 } from "lucide-react";
 import ReactMarkdown from "react-markdown";
@@ -2177,6 +2178,23 @@ function ConversationMarkdown({ text, conversationId }: { text: string; conversa
       remarkPlugins={[remarkGfm]}
       components={{
         a: ({ href, children }) => {
+          const isSwarmLink = typeof href === "string" && (/^sidecar:\/\/swarm\b/iu.test(href.trim()) || href.trim() === "#swarm-board");
+          if (isSwarmLink) {
+            return (
+              <Link
+                className="swarm-entry-card"
+                to={`/antigravity/${conversationId}/swarm`}
+                state={{ returnTo: `/antigravity/${conversationId}` }}
+              >
+                <span className="swarm-entry-ic" aria-hidden="true"><Users size={18} /></span>
+                <span className="swarm-entry-copy">
+                  <strong>跨模型集群讨论板</strong>
+                  <small>查看实时交锋记录、成员分工与独立思考会话</small>
+                </span>
+                <ChevronRight size={18} className="swarm-entry-arrow" aria-hidden="true" />
+              </Link>
+            );
+          }
           const preview = filePreviewHref(href, typeof children === "string" ? children : "文件");
           return preview ? (
             <Link to={preview} state={{ returnTo: `/antigravity/${conversationId}` }}>{children}</Link>

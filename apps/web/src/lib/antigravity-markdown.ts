@@ -21,5 +21,7 @@ export function normalizeAntigravityMarkdown(text: string): string {
     fence = { marker, length, carousel };
     output.push(carousel ? "" : line);
   }
-  return output.join("\n");
+  return output
+    .join("\n")
+    .replace(/\[([^\]\r\n]*)\]\(\s*<?sidecar:\/\/swarm\/[^\s)>\r\n]*>?\s*\)/giu, "[$1](#swarm-board)");
 }

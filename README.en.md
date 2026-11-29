@@ -14,8 +14,9 @@ A self-hosted Windows desktop host, responsive phone/desktop PWA, and lightweigh
 - **Unified Multi-Backend Control**: Switch seamlessly between Antigravity, DSH Desktop, and Codex in one mobile interface—preserving native streaming progress, interruption, busy-time queueing, model switching, and asynchronous approval prompts.
 - **Three Signature Themes & Auto-Night**: Ships with **Midnight** (OLED pure black with cool glow), **Warm Paper** (ivory paper + serif reading typography), and **Morning** (crisp white + soft tricolor wash), with optional automatic dark-mode switching and zero bundled web-font overhead.
 - **One-Handed Mobile v2 Experience**: Cockpit home screen (active waveform hero card + stacked waiting cards), floating glass dock with centered compose orb, live status capsule with context ring, collapsible process timeline showing the latest 3 steps, full-height usage dashboard, and step-by-step decision sheet.
-- **Built-In Safe File Viewer**: Pinch-to-zoom image preview and original downloads, Markdown/code viewing, paginated PDF zoom, and isolated sandboxed HTML previews backed by signed per-resource grants (no arbitrary path traversal).
-- **Native Android Shell (1.7.2)**: Automatic home Wi-Fi / HTTPS failover, QR-code pairing, saving original images and documents to system Gallery/Downloads, background completion notifications, and theme-synced system bars with flash-free cold start.
+- **Immersive Cinema Media & Safe File Viewer**: Pure-black cinema viewer for images and videos with two-finger pinch-to-zoom (1x–5x images, 1x–4x videos), pan, double-tap zoom, playback speed, and landscape fullscreen; also supports Markdown/code viewing, paginated PDF zoom, and sandboxed HTML previews without `allow-same-origin`.
+- **Antigravity Swarm / Loop Board UI**: Intercepts `sidecar://swarm/...` links so you can read live cross-model discussions, filter posts by agent, inspect goals/roster, and drill directly into any worker's sub-conversation on mobile.
+- **Native Android Shell (1.7.3)**: Automatic home Wi-Fi / HTTPS failover, QR-code pairing, saving original images and documents to system Gallery/Downloads, immersive video fullscreen with orientation control, background completion notifications, and theme-synced system bars with flash-free cold start.
 
 ## Repository Structure
 
