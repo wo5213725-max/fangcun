@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  web-and-gateway:
+    name: Check, Test & Build (Web + Gateway)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Enable Corepack & Install Dependencies
+        shell: pwsh
+        run: |
+          corepack enable
+          corepack pnpm install --frozen-lockfile
+
+      - name: Check Web
+        shell: pwsh
+        run: corepack pnpm --filter @fangcun/web check
+
+      - name: Test Web
+        shell: pwsh
+        run: corepack pnpm --filter @fangcun/web test
+
+      - name: Build Web
+        shell: pwsh
+        run: corepack pnpm --filter @fangcun/web build
+
+      - name: Check Gateway
+        shell: pwsh
+        run: corepack pnpm --filter @fangcun/gateway check
+
+      - name: Test Gateway
+        shell: pwsh
+        run: corepack pnpm --filter @fangcun/gateway test
+
+      - name: Build Gateway
+        shell: pwsh
+        run: corepack pnpm --filter @fangcun/gateway build
+
+      - name: Test Bridge Plugin & Scripts
+        shell: pwsh
+        run: |
+          node --test integrations/antigravity-bridge-plugin/tests/bridge.test.mjs
+          node --test scripts/dsh-relay-connector.test.mjs scripts/set-dsh-mobile-port.test.mjs

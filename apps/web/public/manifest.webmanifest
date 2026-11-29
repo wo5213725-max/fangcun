@@ -1,0 +1,18 @@
+{
+  "name": "方寸 · Fangcun",
+  "short_name": "方寸",
+  "description": "在手机上安全查看并接管电脑上的本地 AI 工作台。",
+  "start_url": "/antigravity",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F3EEE3",
+  "theme_color": "#F3EEE3",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

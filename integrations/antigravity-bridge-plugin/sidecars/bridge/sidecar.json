@@ -1,0 +1,7 @@
+{
+  "display_name": "Fangcun 桌面实时桥接",
+  "description": "在 127.0.0.1 回环端口受控转发 Fangcun 网关与正在运行的 Antigravity 桌面端会话同步请求。",
+  "command": "node",
+  "args": ["main.mjs"],
+  "restart_policy": "always"
+}

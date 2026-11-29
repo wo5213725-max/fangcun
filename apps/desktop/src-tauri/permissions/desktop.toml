@@ -1,0 +1,69 @@
+[[permission]]
+identifier = "allow-get-host-status"
+description = "Allows the trusted loopback page to read the host status."
+commands.allow = ["get_host_status"]
+
+[[permission]]
+identifier = "allow-start-gateway"
+description = "Allows the trusted loopback page to request the Gateway start action."
+commands.allow = ["start_gateway"]
+
+[[permission]]
+identifier = "allow-restart-gateway"
+description = "Allows the trusted loopback page to restart only the managed Gateway."
+commands.allow = ["restart_gateway"]
+
+[[permission]]
+identifier = "allow-create-pairing-code"
+description = "Allows the trusted loopback page to create a short-lived mobile pairing code."
+commands.allow = ["create_pairing_code"]
+
+[[permission]]
+identifier = "allow-list-devices"
+description = "Allows the trusted loopback page to list paired device metadata."
+commands.allow = ["list_devices"]
+
+[[permission]]
+identifier = "allow-revoke-device"
+description = "Allows the trusted loopback page to revoke a paired device by id."
+commands.allow = ["revoke_device"]
+
+[[permission]]
+identifier = "allow-get-desktop-settings"
+description = "Allows the trusted loopback page to read user-editable desktop settings."
+commands.allow = ["get_desktop_settings"]
+
+[[permission]]
+identifier = "allow-update-desktop-settings"
+description = "Allows the trusted loopback page to update validated desktop settings."
+commands.allow = ["update_desktop_settings_command"]
+
+[[permission]]
+identifier = "allow-set-startup-enabled"
+description = "Allows the trusted loopback page to update the Windows startup preference."
+commands.allow = ["set_startup_enabled"]
+
+[[permission]]
+identifier = "allow-open-logs"
+description = "Allows only the fixed local Gateway log directory to be opened in Explorer."
+commands.allow = ["open_logs"]
+
+[[permission]]
+identifier = "allow-open-external-url"
+description = "Allows a validated HTTP or HTTPS Markdown link to open in the default browser."
+commands.allow = ["open_external_url"]
+
+[[permission]]
+identifier = "allow-export-diagnostics"
+description = "Allows creation of a fixed, allow-listed diagnostics ZIP."
+commands.allow = ["export_diagnostics"]
+
+[[permission]]
+identifier = "allow-get-recovery-status"
+description = "Allows the local recovery page to read a short redacted startup summary."
+commands.allow = ["get_recovery_status"]
+
+[[permission]]
+identifier = "allow-notify-task-event"
+description = "Allows the trusted loopback page to forward one restricted task notification event."
+commands.allow = ["notify_task_event"]

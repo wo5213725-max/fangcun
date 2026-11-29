@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-recovery",
+  "description": "The local recovery page has only retry and diagnostics actions; it never receives the main loopback capability.",
+  "windows": ["recovery"],
+  "local": true,
+  "permissions": [
+    "allow-get-recovery-status",
+    "allow-start-gateway",
+    "allow-open-logs",
+    "allow-export-diagnostics"
+  ]
+}

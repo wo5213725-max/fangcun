@@ -1,0 +1,35 @@
+{
+  "name": "fangcun",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/wo5213725-max/fangcun.git"
+  },
+  "description": "Self-hosted Windows desktop host, responsive PWA, and Android client for securely controlling Antigravity, DSH Desktop, and Codex sessions from your phone.",
+  "packageManager": "pnpm@11.19.0",
+  "engines": {
+    "node": ">=24.0.0"
+  },
+  "scripts": {
+    "build": "pnpm desktop:build",
+    "check": "pnpm --filter @fangcun/web check && pnpm --filter @fangcun/gateway check && pnpm --filter @fangcun/desktop check",
+    "dev": "pnpm --filter @fangcun/gateway dev",
+    "dev:web": "pnpm --filter @fangcun/web dev",
+    "start": "pnpm --filter @fangcun/gateway start",
+    "test": "pnpm --filter @fangcun/web test && pnpm --filter @fangcun/gateway test && pnpm --filter @fangcun/desktop test",
+    "test:smoke": "pnpm --filter @fangcun/gateway test:smoke",
+    "desktop:dev": "pnpm --filter @fangcun/desktop dev",
+    "desktop:check": "pnpm --filter @fangcun/desktop check",
+    "desktop:test": "pnpm --filter @fangcun/desktop test",
+    "desktop:stage": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/stage-desktop-resources.ps1",
+    "desktop:stage:smoke": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-desktop-resources.ps1",
+    "desktop:smoke": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/smoke-desktop-installer.ps1",
+    "desktop:build": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-desktop.ps1",
+    "generate:codex": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/generate-codex-types.ps1"
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "codexVersion": "codex-cli 0.151.0-alpha.7.2",
+  "generatedAt": "2026-09-01",
+  "experimental": true,
+  "transport": "stdio://",
+  "note": "Regenerate before accepting a different Codex CLI version."
+}

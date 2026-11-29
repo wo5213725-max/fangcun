@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Android 13+ 主题单色图标层：保留清晰阶梯镂空缝，避免单色糊成实心块 -->
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M39.3,30 H71.2 Q78,30 78,36.8 V38.6 Q78,41.1 75.5,41.1 H65.9 Q62.2,41.1 62.2,44.8 V48.5 Q62.2,52.2 58.5,52.2 H48.9 Q42.5,52.2 42.5,58.6 V75.5 Q42.5,78 40,78 H39.3 Q30,78 30,68.7 V39.3 Q30,30 39.3,30 Z" />
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M48.7,55.9 H59.5 Q65.9,55.9 65.9,49.5 V47.2 Q65.9,44.7 68.4,44.7 H75.5 Q78,44.7 78,47.2 V68.7 Q78,78 68.7,78 H48.7 Q46.2,78 46.2,75.5 V58.4 Q46.2,55.9 48.7,55.9 Z" />
+</vector>

@@ -1,0 +1,234 @@
+/*
+ * Fangcun 手机端 v2 · 主题 token 定义
+ * 主题挂在 <html data-theme="midnight|claude|gemini">；信息密度沿用 data-density。
+ * 字体只用系统字体（Android WebView：Roboto + Noto Sans CJK / Noto Serif CJK），不打包任何字体文件。
+ */
+
+:root {
+  /* ---------- 系统字体栈 ---------- */
+  --font-sans: system-ui, Roboto, "Noto Sans CJK SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-serif: "Noto Serif CJK SC", "Noto Serif SC", "Source Han Serif SC", "Source Han Serif CN", "Songti SC", serif;
+  --font-mono: ui-monospace, "Roboto Mono", "Droid Sans Mono", "SF Mono", Consolas, monospace;
+
+  /* ---------- 通用尺度 ---------- */
+  --ease: cubic-bezier(.2, .8, .2, 1);
+  --dur-fast: 160ms;
+  --dur: 240ms;
+  --tap: 44px;
+  --fs-meta: 13px;
+  --fs-body: 16px;
+  --dock-h: 70px;
+  --dock-gap: 24px;
+  --app-safe-top: max(env(safe-area-inset-top), var(--native-safe-top, 0px));
+  /* Android 外壳已用原生 padding 让出导航栏与软键盘，WebView 内 env() 通常为 0；
+     浏览器 / PWA 中 env() 生效。不要再叠加任何原生底部变量。 */
+  --app-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* =====================================================================
+ * 黑夜 midnight：OLED 纯黑、冷光、发光点
+ * ===================================================================== */
+:root[data-theme="midnight"] {
+  color-scheme: dark;
+  --bg: #000000;
+  --deco: radial-gradient(460px 320px at 50% -90px, rgba(124, 156, 255, .26), transparent 70%);
+  --card: #0E0E11;
+  --card-2: #16161A;
+  --fill: rgba(255, 255, 255, .06);
+  --fill-2: rgba(255, 255, 255, .11);
+  --ink: #F5F5F7;
+  --ink-2: #A6A6AE;
+  --ink-3: #7E7E87;
+  --line: rgba(255, 255, 255, .09);
+  --line-2: rgba(255, 255, 255, .16);
+  --accent: #7C9CFF;
+  --accent-ink: #9DB4FF;
+  --accent-soft: rgba(124, 156, 255, .15);
+  --on-accent: #05060A;
+  --primary: #F5F5F7;
+  --on-primary: #000000;
+  --wait: #FFB547;
+  --wait-soft: rgba(255, 181, 71, .13);
+  --wait-ink: #FFC978;
+  --ok: #34D399;
+  --ok-soft: rgba(52, 211, 153, .14);
+  --danger: #FF5A5F;
+  --danger-soft: rgba(255, 90, 95, .14);
+  --danger-ink: #FF8A8D;
+  --glass: rgba(16, 16, 20, .72);
+  --shadow: 0 20px 50px rgba(0, 0, 0, .7);
+  --user-bg: #1A1A20;
+  --sheet: #0E0E11;
+  --scrim: rgba(0, 0, 0, .62);
+  --brand: linear-gradient(135deg, #FFFFFF 0%, #C9D3FF 50%, #7C9CFF 100%);
+  --orb-ink: #000000;
+  --orb-shadow: 0 0 0 1px rgba(255, 255, 255, .3), 0 0 30px rgba(124, 156, 255, .6);
+  --go: #F5F5F7;
+  --go-ink: #000000;
+  --glow: 0 0 24px rgba(124, 156, 255, .22);
+  /* 人格变量 */
+  --font-display: var(--font-sans);
+  --font-read: var(--font-sans);
+  --display-weight: 720;
+  --r: 20px;
+  --r-lg: 26px;
+  --r-bubble: 22px 22px 6px 22px;
+  --orb-radius: 50%;
+  --meta-case: uppercase;
+  --system-bar-light: 0;
+}
+
+/* =====================================================================
+ * Claude：象牙纸、陶土橙、衬线阅读、放射星
+ * ===================================================================== */
+:root,
+:root[data-theme="claude"] {
+  color-scheme: light;
+  --bg: #F3EEE3;
+  --deco: radial-gradient(400px 300px at 105% -60px, rgba(217, 119, 87, .17), transparent 70%),
+          radial-gradient(320px 280px at -60px 140px, rgba(232, 190, 110, .22), transparent 70%);
+  --card: #FBF8F1;
+  --card-2: #F6F1E6;
+  --fill: rgba(74, 52, 20, .06);
+  --fill-2: rgba(74, 52, 20, .11);
+  --ink: #1F1D1A;
+  --ink-2: #5B554C;
+  --ink-3: #736B5F;
+  --line: rgba(74, 52, 20, .12);
+  --line-2: rgba(74, 52, 20, .2);
+  --accent: #D97757;
+  --accent-ink: #B4532F;
+  --accent-soft: rgba(217, 119, 87, .15);
+  --on-accent: #FFFFFF;
+  --primary: #2A2622;
+  --on-primary: #FBF8F1;
+  --wait: #C88A12;
+  --wait-soft: rgba(200, 138, 18, .15);
+  --wait-ink: #87590A;
+  --ok: #5E8B5B;
+  --ok-soft: rgba(94, 139, 91, .15);
+  --danger: #C2412D;
+  --danger-soft: rgba(194, 65, 45, .11);
+  --danger-ink: #9E3020;
+  --glass: rgba(251, 248, 241, .82);
+  --shadow: 0 16px 40px rgba(90, 60, 20, .16);
+  --user-bg: #E8E0CF;
+  --sheet: #FBF8F1;
+  --scrim: rgba(40, 28, 12, .36);
+  --brand: linear-gradient(140deg, #E9967A 0%, #D97757 50%, #BF5B38 100%);
+  --orb-ink: #FFFFFF;
+  --orb-shadow: 0 12px 26px rgba(217, 119, 87, .45);
+  --go: #D97757;
+  --go-ink: #FFFFFF;
+  --glow: none;
+  --font-display: var(--font-serif);
+  --font-read: var(--font-serif);
+  --display-weight: 600;
+  --r: 18px;
+  --r-lg: 24px;
+  --r-bubble: 18px 18px 4px 18px;
+  --orb-radius: 20px;
+  --meta-case: none;
+  --system-bar-light: 1;
+}
+
+/* =====================================================================
+ * Gemini：纯白、三色渐变、大圆角、四芒星
+ * ===================================================================== */
+:root[data-theme="gemini"] {
+  color-scheme: light;
+  --bg: #FFFFFF;
+  --deco: radial-gradient(280px 220px at 10% -40px, rgba(66, 133, 244, .20), transparent 70%),
+          radial-gradient(280px 220px at 58% -70px, rgba(155, 114, 203, .18), transparent 70%),
+          radial-gradient(260px 220px at 105% -10px, rgba(217, 101, 112, .16), transparent 70%);
+  --card: #F0F4F9;
+  --card-2: #E9EEF6;
+  --fill: #F0F4F9;
+  --fill-2: #DDE3EA;
+  --ink: #1F1F1F;
+  --ink-2: #444746;
+  --ink-3: #6B6E6C;
+  --line: rgba(0, 0, 0, .08);
+  --line-2: rgba(0, 0, 0, .14);
+  --accent: #0B57D0;
+  --accent-ink: #0842A0;
+  --accent-soft: #D3E3FD;
+  --on-accent: #FFFFFF;
+  --primary: #1F1F1F;
+  --on-primary: #FFFFFF;
+  --wait: #E37400;
+  --wait-soft: rgba(227, 116, 0, .12);
+  --wait-ink: #934A00;
+  --ok: #146C2E;
+  --ok-soft: rgba(20, 108, 46, .10);
+  --danger: #B3261E;
+  --danger-soft: rgba(179, 38, 30, .10);
+  --danger-ink: #8C1D18;
+  --glass: rgba(255, 255, 255, .8);
+  --shadow: 0 14px 38px rgba(60, 64, 67, .18);
+  --user-bg: #E9EEF6;
+  --sheet: #FFFFFF;
+  --scrim: rgba(32, 33, 36, .34);
+  --brand: linear-gradient(100deg, #4285F4 0%, #9B72CB 55%, #D96570 100%);
+  --orb-ink: #FFFFFF;
+  --orb-shadow: 0 12px 28px rgba(110, 110, 220, .42);
+  --go: #0B57D0;
+  --go-ink: #FFFFFF;
+  --glow: none;
+  --font-display: var(--font-sans);
+  --font-read: var(--font-sans);
+  --display-weight: 500;
+  --r: 28px;
+  --r-lg: 32px;
+  --r-bubble: 24px 6px 24px 24px;
+  --orb-radius: 50%;
+  --meta-case: none;
+  --system-bar-light: 1;
+}
+
+/* Claude 的系统衬线体在 Android 上通常只有 Regular 字重，允许合成粗体 */
+:root[data-theme="claude"] { font-synthesis: weight; }
+
+/* =====================================================================
+ * 兼容别名：让桌面端与过渡期 styles.css 选择器自动跟随新主题
+ * ===================================================================== */
+:root,
+:root[data-theme] {
+  --canvas: var(--bg);
+  --canvas-deep: var(--bg);
+  --surface: var(--card);
+  --surface-raised: var(--card);
+  --surface-soft: var(--fill);
+  --ink-soft: var(--ink-2);
+  --muted: var(--ink-3);
+  --line-strong: var(--line-2);
+  --accent-strong: var(--accent-ink);
+  --selection-bg: var(--primary);
+  --selection-ink: var(--on-primary);
+  --success: var(--ok);
+  --success-soft: var(--ok-soft);
+  --success-ink: var(--ok);
+  --warning: var(--wait);
+  --warning-soft: var(--wait-soft);
+  --warning-ink: var(--wait-ink);
+  --mono: var(--font-mono);
+}
+
+html, body { background: var(--bg); }
+body { color: var(--ink); font-family: var(--font-sans); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .m2-grad-text {
+    background: none !important;
+    -webkit-text-fill-color: currentColor !important;
+    color: CanvasText !important;
+  }
+}

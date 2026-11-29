@@ -1,0 +1,7 @@
+{
+  "name": "fangcun-bridge",
+  "displayName": "Fangcun 桌面实时桥接",
+  "description": "将 Fangcun 手机端与正在运行的 Antigravity 桌面窗口实时双向同步连接。",
+  "version": "1.0.0",
+  "logo": "assets/logo.svg"
+}

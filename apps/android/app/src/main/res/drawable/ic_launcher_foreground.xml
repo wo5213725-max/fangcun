@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- 柔和接触阴影层 -->
+    <path
+        android:fillColor="#22141824"
+        android:pathData="M39.3,31.6 H71.2 Q78,31.6 78,38.4 V40.5 Q78,43 75.5,43 H66.2 Q62.5,43 62.5,46.7 V50.4 Q62.5,54.1 58.8,54.1 H49.2 Q42.8,54.1 42.8,60.5 V77.1 Q42.8,79.6 40.3,79.6 H39.3 Q30,79.6 30,70.3 V40.9 Q30,31.6 39.3,31.6 Z" />
+    <path
+        android:fillColor="#301D47C8"
+        android:pathData="M48.4,57.2 H59.2 Q65.6,57.2 65.6,50.8 V48.5 Q65.6,46 68.1,46 H75.5 Q78,46 78,48.5 V70.3 Q78,79.6 68.7,79.6 H48.4 Q45.9,79.6 45.9,77.1 V59.7 Q45.9,57.2 48.4,57.2 Z" />
+
+    <!-- 深石墨主块（居中 30..78，严格落在 66dp 安全圆内） -->
+    <path
+        android:pathData="M39.3,30 H71.2 Q78,30 78,36.8 V38.9 Q78,41.4 75.5,41.4 H66.2 Q62.5,41.4 62.5,45.1 V48.8 Q62.5,52.5 58.8,52.5 H49.2 Q42.8,52.5 42.8,58.9 V75.5 Q42.8,78 40.3,78 H39.3 Q30,78 30,68.7 V39.3 Q30,30 39.3,30 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="36"
+                android:startY="30"
+                android:endX="68"
+                android:endY="78"
+                android:type="linear">
+                <item android:offset="0" android:color="#FF252A36" />
+                <item android:offset="0.55" android:color="#FF191D26" />
+                <item android:offset="1" android:color="#FF12151C" />
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- 钴蓝互锁块 -->
+    <path
+        android:pathData="M48.4,55.6 H59.2 Q65.6,55.6 65.6,49.2 V46.9 Q65.6,44.4 68.1,44.4 H75.5 Q78,44.4 78,46.9 V68.7 Q78,78 68.7,78 H48.4 Q45.9,78 45.9,75.5 V58.1 Q45.9,55.6 48.4,55.6 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="52"
+                android:startY="44"
+                android:endX="74"
+                android:endY="78"
+                android:type="linear">
+                <item android:offset="0" android:color="#FF457BFF" />
+                <item android:offset="0.55" android:color="#FF3062F4" />
+                <item android:offset="1" android:color="#FF224EE0" />
+            </gradient>
+        </aapt:attr>
+    </path>
+</vector>

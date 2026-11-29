@@ -1,0 +1,24 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "desktop-loopback",
+  "description": "Only the Fangcun loopback page may invoke the P0 host bridge.",
+  "windows": ["main"],
+  "remote": {
+    "urls": ["http://127.0.0.1:43127"]
+  },
+  "permissions": [
+    "allow-get-host-status",
+    "allow-start-gateway",
+    "allow-restart-gateway",
+    "allow-create-pairing-code",
+    "allow-list-devices",
+    "allow-revoke-device",
+    "allow-get-desktop-settings",
+    "allow-update-desktop-settings",
+    "allow-set-startup-enabled",
+    "allow-open-logs",
+    "allow-open-external-url",
+    "allow-export-diagnostics",
+    "allow-notify-task-event"
+  ]
+}
