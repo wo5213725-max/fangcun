@@ -1,6 +1,9 @@
 # 方寸 · Fangcun
 
-> 掌中方寸屏，驭案头全局。
+**简体中文** | [English](./README.en.md)
+
+> 掌中方寸屏，驭案头全局。  
+> *Control your desktop AI sessions securely from the palm of your hand.*
 
 一套面向自托管场景的 Windows 桌面端、手机/电脑自适应 PWA 与 Android 客户端，让你在手机上安全地查看、继续并审批电脑上运行的 **Antigravity（反重力）**、**DSH Desktop** 与 **Codex** 会话。
 
