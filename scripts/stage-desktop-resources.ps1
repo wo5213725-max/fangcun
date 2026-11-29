@@ -14,7 +14,14 @@ $nodeStage = Join-Path $stageRoot 'node'
 $webStage = Join-Path $stageRoot 'web'
 $pnpm = Get-Command pnpm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($null -eq $pnpm) {
-    $pnpm = Get-Command pnpm -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $pnpm = Get-Command pnpm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+}
+$corepack = $null
+if ($null -eq $pnpm) {
+    $corepack = Get-Command corepack.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $corepack) {
+        $corepack = Get-Command corepack -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    }
 }
 $node = Get-Command node.exe -CommandType Application -ErrorAction Stop | Select-Object -First 1
 $nodePath = [System.IO.Path]::GetFullPath($node.Source)
@@ -84,7 +91,12 @@ function Get-FileSha256([string]$Path) {
 }
 
 function Invoke-Pnpm([string[]]$Arguments) {
-    & $pnpm.Source @Arguments
+    if ($null -ne $pnpm) {
+        & $pnpm.Source @Arguments
+    }
+    else {
+        & $corepack.Source pnpm @Arguments
+    }
     if ($LASTEXITCODE -ne 0) {
         throw "pnpm $($Arguments -join ' ') failed with exit code $LASTEXITCODE"
     }

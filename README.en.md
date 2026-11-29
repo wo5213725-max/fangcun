@@ -36,7 +36,16 @@ A self-hosted Windows desktop host, responsive phone/desktop PWA, and lightweigh
 - Optional: Rust toolchain (only required to build `apps/desktop`)
 - Optional: Android SDK / JDK 17 (only required to build `apps/android`; run `scripts/setup-android-toolchain.ps1` to provision `.tools/android-toolchain` automatically)
 
-## Quick Start
+## Download & Quick Start
+
+### Prebuilt Installers (Recommended)
+
+Grab ready-to-run installers from [Releases](https://github.com/wo5213725-max/fangcun/releases/latest)—no toolchain setup required:
+
+- **Windows Desktop**: Download and run `Fangcun_*_x64-setup.exe` *(unsigned personal open-source build; if Windows SmartScreen prompts, click **More info → Run anyway**)*.
+- **Android Client**: Sideload `Fangcun-Android-v*-release.apk` on Android 8.0+ and scan the QR code shown by the Windows desktop host.
+
+### Build from Source
 
 ```powershell
 # 1. Install dependencies

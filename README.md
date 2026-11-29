@@ -36,7 +36,16 @@
 - 可选：Rust 工具链（仅构建 `apps/desktop` 需要）
 - 可选：Android SDK / JDK 17（仅构建 `apps/android` 需要，可运行 `scripts/setup-android-toolchain.ps1` 自动准备到 `.tools/android-toolchain`）
 
-## 快速开始
+## 下载与快速开始
+
+### 直接安装（推荐普通用户）
+
+前往 [Releases](https://github.com/wo5213725-max/fangcun/releases/latest) 直接下载现成安装包，无需配置开发环境：
+
+- **Windows 桌面端**：下载 `Fangcun_*_x64-setup.exe` 双击安装（个人开源项目未购买商业代码签名证书，若 Windows SmartScreen 弹出提示，点击“更多信息 → 仍要运行”即可）。
+- **Android 客户端**：下载 `Fangcun-Android-v*-release.apk` 侧载安装，打开后扫描电脑端二维码完成配对。
+
+### 从源码构建与开发
 
 ```powershell
 # 1. 安装依赖

@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet('Debug')][string]$Configuration = 'Debug'
+  [ValidateSet('Debug', 'Release')][string]$Configuration = 'Debug'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -36,7 +36,15 @@ $temporaryManifest = "$manifestPath.tmp"
 [System.IO.File]::WriteAllText($temporaryManifest, $manifest, [System.Text.UTF8Encoding]::new($false))
 Move-Item -LiteralPath $temporaryManifest -Destination $manifestPath -Force
 
-& pnpm --filter '@fangcun/web' build
+$pnpmCmd = Get-Command pnpm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($null -eq $pnpmCmd) { $pnpmCmd = Get-Command pnpm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if ($null -ne $pnpmCmd) {
+  & $pnpmCmd.Source --filter '@fangcun/web' build
+} else {
+  $corepackCmd = Get-Command corepack.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($null -eq $corepackCmd) { $corepackCmd = Get-Command corepack -CommandType Application -ErrorAction Stop | Select-Object -First 1 }
+  & $corepackCmd.Source pnpm --filter '@fangcun/web' build
+}
 if ($LASTEXITCODE -ne 0) { throw 'Web build failed.' }
 
 [pscustomobject]@{

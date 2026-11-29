@@ -18,6 +18,27 @@ android {
         versionName = '1.7.2'
     }
 
+    signingConfigs {
+        def keystorePath = System.getenv('FANGCUN_ANDROID_KEYSTORE')
+        if (keystorePath) {
+            release {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv('FANGCUN_ANDROID_KEYSTORE_PASSWORD') ?: ''
+                keyAlias = System.getenv('FANGCUN_ANDROID_KEY_ALIAS') ?: ''
+                keyPassword = System.getenv('FANGCUN_ANDROID_KEY_PASSWORD') ?: ''
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled = false
+            if (signingConfigs.findByName('release') != null) {
+                signingConfig = signingConfigs.release
+            }
+        }
+    }
+
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

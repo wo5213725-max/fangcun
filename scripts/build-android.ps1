@@ -22,7 +22,15 @@ $androidRoot = Join-Path $projectRoot 'apps\android'
 $androidWebIndex = Join-Path $androidRoot 'app\src\main\assets\web\index.html'
 $androidWebRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $androidWebIndex))
 $androidDownloads = [System.IO.Path]::GetFullPath((Join-Path $androidWebRoot 'downloads'))
-& pnpm --filter '@fangcun/web' build:android-assets
+$pnpmCmd = Get-Command pnpm.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($null -eq $pnpmCmd) { $pnpmCmd = Get-Command pnpm -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+if ($null -ne $pnpmCmd) {
+  & $pnpmCmd.Source --filter '@fangcun/web' build:android-assets
+} else {
+  $corepackCmd = Get-Command corepack.cmd -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($null -eq $corepackCmd) { $corepackCmd = Get-Command corepack -CommandType Application -ErrorAction Stop | Select-Object -First 1 }
+  & $corepackCmd.Source pnpm --filter '@fangcun/web' build:android-assets
+}
 if ($LASTEXITCODE -ne 0) { throw 'Android demo asset build failed' }
 if (-not (Test-Path -LiteralPath $androidWebIndex -PathType Leaf)) { throw "Android demo index not found: $androidWebIndex" }
 if (Test-Path -LiteralPath $androidDownloads) {
