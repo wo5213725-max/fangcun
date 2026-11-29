@@ -155,12 +155,21 @@ export class ArtifactStore {
   async #assertWithinRoot(path: string, mustExist: boolean): Promise<string> {
     if (!isAbsolute(path)) throw new Error("Artifact path is not absolute");
     const lexicalPath = resolve(path);
-    const lexicalRelation = relative(this.#root, lexicalPath);
-    if (lexicalRelation.startsWith("..") || isAbsolute(lexicalRelation)) {
+    const roots = this.#canonicalRoots.size > 0 ? [...this.#canonicalRoots] : [await realpath(this.#root)];
+    const lexicalRoots = [this.#root, ...roots];
+    const lexicalContained = lexicalRoots.some((root) => {
+      const lexicalRelation = relative(root, lexicalPath);
+      return !lexicalRelation.startsWith("..") && !isAbsolute(lexicalRelation);
+    });
+    if (!lexicalContained) {
       throw new Error("Artifact path escaped the controlled upload directory");
     }
-    const canonicalPath = mustExist ? await realpath(path) : resolve(path);
-    const roots = this.#canonicalRoots.size > 0 ? [...this.#canonicalRoots] : [await realpath(this.#root)];
+    const canonicalPath = mustExist
+      ? await realpath(path)
+      : await realpath(path).catch(async () => {
+        const parent = await realpath(dirname(lexicalPath)).catch(() => dirname(lexicalPath));
+        return join(parent, basename(lexicalPath));
+      });
     const contained = roots.some((canonicalRoot) => {
       const relation = relative(canonicalRoot, canonicalPath);
       return !relation.startsWith("..") && !isAbsolute(relation);

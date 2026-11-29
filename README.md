@@ -58,6 +58,21 @@ corepack pnpm --filter @fangcun/web dev
 
 参考 [.env.example](./.env.example)。所有运行时数据（SQLite 会话表、配对记录、日志、临时上传）默认保存在 `%LOCALAPPDATA%\Fangcun`，不会写入仓库目录。
 
+### 无公网 IP 远程访问指南
+
+方寸本地网关固定监听 `127.0.0.1:43127`，外出使用并不需要家庭宽带公网 IP——只要有一个带正规证书的 `https://` 根地址转发到本机 `43127` 端口即可：
+
+- **Tailscale Serve（推荐，免费且无需域名）**：电脑和手机安装 Tailscale，在 Tailscale 后台开启 MagicDNS 与 HTTPS Certificates，电脑端运行：
+  ```powershell
+  tailscale serve --bg http://127.0.0.1:43127
+  ```
+  随后会得到一个仅自己设备可见的私有地址 `https://<机器名>.<tailnet>.ts.net`。（请勿直接填 `http://100.x.x.x:43127`——为防止明文泄露，方寸的 HTTP 入口仅允许局域网私有段 `192.168.x` / `10.x` / `172.16-31.x`。）
+- **Cloudflare Tunnel（手机免开 VPN，需自有域名）**：电脑端运行 `cloudflared` 将自定义 HTTPS 域名指向 `http://127.0.0.1:43127`，可选叠加 Cloudflare Access 认证。
+- **云服务器 + FRP / Caddy（国内移动网络低延迟）**：本机通过 `frpc` 穿透到云端，再由 Caddy / Nginx 自动签发 HTTPS 证书反代；公网反代建议将 `/api/v1/admin/*` 与 `/api/v1/desktop/bootstrap/complete` 两条本地管理路由拦截返回 `403`。
+- **仅在家同一 Wi-Fi 使用**：直接在桌面端开启局域网访问（`http://<电脑局域网IP>:43127`）扫码配对即可，无需任何隧道。
+
+拿到 `https://...` 根地址后，在方寸 Windows 桌面端设置中填写该公网地址（或设置 `FANGCUN_ALLOWED_ORIGINS`），重启后扫码配对即可，无需执行依赖本机 Caddy 的 `scripts/configure-public-access.ps1`。
+
 ### 构建 Windows 桌面端与 Android APK
 
 ```powershell

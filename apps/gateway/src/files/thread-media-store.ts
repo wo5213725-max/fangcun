@@ -2,7 +2,7 @@ import type { GatewayDatabase } from "../state/database.js";
 import { localReference } from "./local-reference.js";
 import { transformHtml, transformCss, transformJs, type ResourceKind } from "./html-view.js";
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import type { Stats } from "node:fs";
+import { realpathSync, type Stats } from "node:fs";
 import { open, readFile, readdir, realpath, stat } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -74,19 +74,19 @@ export class ThreadMediaStore {
     defaultTrustRoots: readonly string[] = [],
     dataDir?: string,
   ) {
-    this.#trustRoots = defaultTrustRoots.filter((entry) => isAbsolute(entry)).map((entry) => resolve(entry));
-    this.#dataDir = dataDir ? resolve(dataDir) : undefined;
+    this.#trustRoots = defaultTrustRoots.filter((entry) => isAbsolute(entry)).map((entry) => canonicalizeExistingPath(entry));
+    this.#dataDir = dataDir ? canonicalizeExistingPath(dataDir) : undefined;
   }
 
   #resolveTrustRoot(canonicalPath: string, candidateRoot?: string): string {
     const candidates: string[] = [];
-    if (candidateRoot && isAbsolute(candidateRoot)) candidates.push(resolve(candidateRoot));
+    if (candidateRoot && isAbsolute(candidateRoot)) candidates.push(canonicalizeExistingPath(candidateRoot));
     candidates.push(...this.#trustRoots);
     for (const mapping of this.mappings) {
-      if (isAbsolute(mapping.from)) candidates.push(resolve(mapping.from));
-      if (isAbsolute(mapping.to)) candidates.push(resolve(mapping.to));
+      if (isAbsolute(mapping.from)) candidates.push(canonicalizeExistingPath(mapping.from));
+      if (isAbsolute(mapping.to)) candidates.push(canonicalizeExistingPath(mapping.to));
     }
-    const expanded = expandMediaRootAliases(candidates, this.mappings).map((root) => resolve(root));
+    const expanded = expandMediaRootAliases(candidates, this.mappings).map((root) => canonicalizeExistingPath(root));
     let best: string | undefined;
     for (const root of expanded) {
       if (isPathInside(root, canonicalPath) && (best === undefined || root.length > best.length)) {
@@ -98,7 +98,7 @@ export class ThreadMediaStore {
 
   #isChildAllowed(parentRoot: string | undefined, childPath: string): boolean {
     if (!parentRoot || isBlockedSensitivePath(childPath, this.#dataDir)) return false;
-    const expandedRoots = expandMediaRootAliases([resolve(parentRoot)], this.mappings).map((root) => resolve(root));
+    const expandedRoots = expandMediaRootAliases([canonicalizeExistingPath(parentRoot)], this.mappings).map((root) => canonicalizeExistingPath(root));
     return expandedRoots.some((root) => isPathInside(root, childPath));
   }
 
@@ -477,6 +477,15 @@ function publicRecord(record: ThreadMediaRecord): PublicThreadMedia {
   return projected;
 }
 
+function canonicalizeExistingPath(value: string): string {
+  const resolved = resolve(value);
+  try {
+    return realpathSync.native(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 function normalizeComparePath(value: string): string {
   const normalized = normalize(resolve(value)).replace(/[\\/]+$/u, "");
   return process.platform === "win32" ? normalized.toLowerCase() : normalized;
@@ -491,7 +500,7 @@ function isPathInside(root: string, candidate: string): boolean {
 
 function isBlockedSensitivePath(candidate: string, dataDir?: string): boolean {
   const normalized = normalizeComparePath(candidate);
-  const home = homedir();
+  const home = canonicalizeExistingPath(homedir());
   const sensitiveRoots = [
     join(home, ".ssh"),
     join(home, ".aws"),

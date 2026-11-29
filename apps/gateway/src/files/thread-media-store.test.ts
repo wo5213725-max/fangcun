@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, open, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -58,7 +58,7 @@ test("historical thread media is projected without exposing its host path", asyn
 });
 
 test("expands an explicitly linked directory and registers explicit files across directories", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "codex-thread-media-directory-test-"));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "codex-thread-media-directory-test-")));
   try {
     const approved = join(directory, "approved");
     const folder = join(approved, "assets");

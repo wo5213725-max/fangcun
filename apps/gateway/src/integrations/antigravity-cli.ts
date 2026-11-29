@@ -1,4 +1,5 @@
 import { execFile, spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { normalize } from "node:path";
 import { createInterface } from "node:readline";
@@ -9,7 +10,9 @@ import { projectQuotaGroups } from "./antigravity-usage.js";
 const exec = promisify(execFile);
 const object = (value: unknown): value is Record<string, any> => !!value && typeof value === "object" && !Array.isArray(value);
 export const workspaceKey = (path: string): string => {
-  const canonical = normalize(path).replace(/[\\/]+$/u, "");
+  let resolved = path;
+  try { resolved = realpathSync.native(path); } catch { /* path may not exist on this host */ }
+  const canonical = normalize(resolved).replace(/[\\/]+$/u, "");
   return process.platform === "win32" ? canonical.toLowerCase() : canonical;
 };
 export type CreationTarget = { cwd: string; paths: string[]; projectId: string | null };

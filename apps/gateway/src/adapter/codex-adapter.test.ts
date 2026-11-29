@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -1261,7 +1261,7 @@ test("fork is rejected until its selected-turn semantics are available in Deskto
 });
 
 test("explicit references remain accessible across aliases and unrelated directories", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "relay-alias-"));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "relay-alias-")));
   try {
     const project = join(directory, "local", "film");
     const synced = join(directory, "sync", "film");
@@ -1377,7 +1377,7 @@ test("reasoning timing index handles large lines, concurrent reads, appends, inc
 });
 
 test("per-thread explicit references preserve thread identity across directories", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "relay-thread-media-grant-"));
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "relay-thread-media-grant-")));
   try {
     const root = join(directory, "research", "approved");
     const galleryDir = join(root, "round2", "gallery");
