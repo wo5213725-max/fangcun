@@ -26,6 +26,7 @@ test("does not turn arbitrary routes or external addresses into credentialed doc
     assert.equal(filePreviewHref(source), null);
   }
   assert.equal(filePreviewKind("archive.zip"), "unsupported");
+  assert.equal(filePreviewKind("demo.mkv"), "video");
 });
 
 test("Antigravity Markdown preview rewrites local resources without changing original downloads", () => {

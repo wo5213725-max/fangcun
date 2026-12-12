@@ -22,6 +22,7 @@ import android.os.Bundle;
 import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
@@ -131,6 +132,7 @@ public final class MainActivity extends Activity {
     private String gatewayUrl;
     private GatewayConfiguration.Values gatewayConfiguration;
     private String pendingThreadId;
+    private String pendingNotificationRoute;
     private boolean demoActive;
     private boolean fallbackAttempted;
     private ValueCallback<Uri[]> fileChooserCallback;
@@ -146,8 +148,13 @@ public final class MainActivity extends Activity {
     private static final int DEFAULT_PROBE_TIMEOUT_MS = 3_000;
     private final ExecutorService gatewayProbeExecutor = Executors.newSingleThreadExecutor();
     private long gatewayProbeGeneration;
+    private static volatile boolean appInForeground;
     private boolean activityDestroyed;
     private boolean activityForeground;
+
+    static boolean isAppInForeground() {
+        return appInForeground;
+    }
     private VoiceRecorderManager voiceRecorderManager;
     private boolean mainFrameFailed;
     private GatewaySwitchRequest deferredGatewaySwitch;
@@ -237,12 +244,21 @@ public final class MainActivity extends Activity {
                     this::handleBackNavigation);
         }
 
+        String launchRoute = getIntent().getStringExtra(TaskNotificationHelper.EXTRA_NOTIFICATION_ROUTE);
+        pendingNotificationRoute = TaskNotificationHelper.isSafeNotificationRoute(launchRoute)
+                ? launchRoute
+                : null;
         pendingThreadId = validNotificationIdentifier(getIntent().getStringExtra(EXTRA_THREAD_ID))
                 ? getIntent().getStringExtra(EXTRA_THREAD_ID)
                 : null;
-        if (pendingThreadId != null) fallbackTab = "tasks";
+        if (pendingNotificationRoute != null) {
+            fallbackTab = fallbackTabForNotificationRoute(pendingNotificationRoute);
+        } else if (pendingThreadId != null) {
+            fallbackTab = "tasks";
+        }
         gatewayConfiguration = loadAndMigrateGatewayConfiguration();
-        dshSelected = "dsh".equals(getPreferences().getString(PREF_PROVIDER, "antigravity"));
+        dshSelected = pendingNotificationRoute == null && pendingThreadId == null
+                && "dsh".equals(getPreferences().getString(PREF_PROVIDER, "antigravity"));
         if (GatewayConfiguration.hasEndpointForMode(gatewayConfiguration, gatewayConfiguration.mode)) {
             loadGateway();
         } else {
@@ -1247,11 +1263,17 @@ public final class MainActivity extends Activity {
             historyClearTargetOrigin = gatewayUrl;
             webView.clearHistory();
         }
+        String targetRoute = pendingNotificationRoute;
+        pendingNotificationRoute = null;
         String targetThread = pendingThreadId;
         pendingThreadId = null;
-        webView.loadUrl(targetThread == null
-                ? relativeRoute == null ? gatewayUrl : gatewayUrl + relativeRoute.substring(1)
-                : gatewayUrl + "threads/" + Uri.encode(targetThread));
+        if (targetRoute != null) {
+            webView.loadUrl(gatewayUrl + targetRoute.substring(1));
+        } else {
+            webView.loadUrl(targetThread == null
+                    ? relativeRoute == null ? gatewayUrl : gatewayUrl + relativeRoute.substring(1)
+                    : gatewayUrl + "threads/" + Uri.encode(targetThread));
+        }
         if (dshSelected && dshNeedsLoad) {
             dshError = null;
             startDshRequest();
@@ -1287,6 +1309,122 @@ public final class MainActivity extends Activity {
                 TaskNotificationHelper.showCompleted(MainActivity.this, threadId, turnId);
             });
         }
+
+        @JavascriptInterface
+        public String getMonitorStatus() {
+            return CompletionMonitorService.getStatusJson(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void requestNotificationPermission() {
+            runOnUiThread(() -> {
+                if (activityDestroyed || isFinishing() || isDestroyed()) return;
+                if (!isGatewayOrigin(gatewayUrl, webView.getUrl())) return;
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    requestPermissions(
+                            new String[]{Manifest.permission.POST_NOTIFICATIONS},
+                            NOTIFICATION_PERMISSION_REQUEST);
+                } else {
+                    openSystemNotificationSettings();
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openNotificationSettings() {
+            runOnUiThread(() -> {
+                if (activityDestroyed || isFinishing() || isDestroyed()) return;
+                if (!isGatewayOrigin(gatewayUrl, webView.getUrl())) return;
+                openSystemNotificationSettings();
+            });
+        }
+
+        @JavascriptInterface
+        public void requestIgnoreBatteryOptimizations() {
+            runOnUiThread(() -> {
+                if (activityDestroyed || isFinishing() || isDestroyed()) return;
+                if (!isGatewayOrigin(gatewayUrl, webView.getUrl())) return;
+                openBatteryOptimizationSettings();
+            });
+        }
+
+        @JavascriptInterface
+        public void openAppDetailsSettings() {
+            runOnUiThread(() -> {
+                if (activityDestroyed || isFinishing() || isDestroyed()) return;
+                if (!isGatewayOrigin(gatewayUrl, webView.getUrl())) return;
+                openSystemAppDetails();
+            });
+        }
+
+        @JavascriptInterface
+        public boolean showLocalTestNotification() {
+            return TaskNotificationHelper.showLocalTest(MainActivity.this);
+        }
+
+        @JavascriptInterface
+        public void reconnectMonitor() {
+            runOnUiThread(() -> {
+                if (activityDestroyed || isFinishing() || isDestroyed()) return;
+                if (!isGatewayOrigin(gatewayUrl, webView.getUrl())) return;
+                if (!demoActive && gatewayConfiguration != null) {
+                    CompletionMonitorService.ensureRunningOrSync(
+                            MainActivity.this,
+                            gatewayConfiguration.lanUrl,
+                            gatewayConfiguration.publicUrl,
+                            gatewayConfiguration.mode);
+                }
+            });
+        }
+    }
+
+    private void openSystemNotificationSettings() {
+        Intent intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException ignored) {
+            openSystemAppDetails();
+        }
+    }
+
+    @SuppressLint("BatteryLife")
+    private void openBatteryOptimizationSettings() {
+        if (!TaskNotificationHelper.isIgnoringBatteryOptimizations(this)) {
+            Intent request = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS)
+                    .setData(Uri.parse("package:" + getPackageName()));
+            try {
+                startActivity(request);
+                return;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                // Fall back to system settings page on restricted ROMs.
+            }
+        }
+        try {
+            startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+        } catch (ActivityNotFoundException ignored) {
+            openSystemAppDetails();
+        }
+    }
+
+    private void openSystemAppDetails() {
+        Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                .setData(Uri.parse("package:" + getPackageName()));
+        try {
+            startActivity(intent);
+        } catch (ActivityNotFoundException ignored) {
+            // No system settings activity available.
+        }
+    }
+
+    private static String fallbackTabForNotificationRoute(String route) {
+        if (route == null) return "antigravity";
+        if (route.startsWith("/threads") || route.equals("/pending")) return "tasks";
+        if (route.startsWith("/dsh-workspace")) return "dsh";
+        if (route.equals("/settings")) return "settings";
+        return "antigravity";
     }
 
     private final class GatewayConfigurationBridge {
@@ -1508,6 +1646,15 @@ public final class MainActivity extends Activity {
                     && grantResults.length > 0
                     && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             dispatchVoiceEvent("{\"type\":\"permission\",\"granted\":" + granted + "}");
+        } else if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            if (!demoActive && gatewayConfiguration != null
+                    && GatewayConfiguration.hasEndpointForMode(gatewayConfiguration, gatewayConfiguration.mode)) {
+                CompletionMonitorService.ensureRunningOrSync(
+                        this,
+                        gatewayConfiguration.lanUrl,
+                        gatewayConfiguration.publicUrl,
+                        gatewayConfiguration.mode);
+            }
         }
     }
 
@@ -2302,9 +2449,24 @@ public final class MainActivity extends Activity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        String route = intent.getStringExtra(TaskNotificationHelper.EXTRA_NOTIFICATION_ROUTE);
+        if (TaskNotificationHelper.isSafeNotificationRoute(route)) {
+            pendingNotificationRoute = route;
+            pendingThreadId = null;
+            fallbackTab = fallbackTabForNotificationRoute(route);
+            selectProvider(false);
+            if (!demoActive && gatewayUrl != null && isGatewayOrigin(gatewayUrl, webView.getUrl())) {
+                pendingNotificationRoute = null;
+                webView.loadUrl(gatewayUrl + route.substring(1));
+            } else {
+                loadGateway();
+            }
+            return;
+        }
         String threadId = intent.getStringExtra(EXTRA_THREAD_ID);
         if (validNotificationIdentifier(threadId)) {
             pendingThreadId = threadId;
+            pendingNotificationRoute = null;
             fallbackTab = "tasks";
             selectProvider(false);
             loadGateway();
@@ -2416,6 +2578,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onPause() {
         activityForeground = false;
+        appInForeground = false;
         dshRetryHandler.removeCallbacks(dshRetry);
         if (dshUnavailable) {
             dshRequestFailed = true;
@@ -2436,6 +2599,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         activityForeground = true;
+        appInForeground = true;
         webView.onResume();
         dshView.onResume();
         scheduleDshRetry();
@@ -2444,6 +2608,14 @@ public final class MainActivity extends Activity {
         }
         if (appUpdateManager != null) appUpdateManager.resumeInstallIfReady();
         if (deferredGatewaySwitch != null) scheduleDeferredGatewayRecheck();
+        if (!demoActive && gatewayConfiguration != null
+                && GatewayConfiguration.hasEndpointForMode(gatewayConfiguration, gatewayConfiguration.mode)) {
+            CompletionMonitorService.ensureRunningOrSync(
+                    this,
+                    gatewayConfiguration.lanUrl,
+                    gatewayConfiguration.publicUrl,
+                    gatewayConfiguration.mode);
+        }
         reevaluateAutoGateway();
     }
 

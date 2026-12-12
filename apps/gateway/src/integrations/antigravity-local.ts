@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import { isAbsolute, normalize, basename, parse, join } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readFile, realpath, stat } from "node:fs/promises";
+import { readdir, readFile, realpath, stat } from "node:fs/promises";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { ArtifactStore } from "../files/artifact-store.js";
@@ -11,7 +11,7 @@ import type { ThreadMediaStore } from "../files/thread-media-store.js";
 import { IdempotencyUnknownError, isPreDispatchError, PreDispatchError, type GatewayDatabase } from "../state/database.js";
 import { buildDesktopAttachmentPayload, resolveAntigravityAttachments, type ResolvedAntigravityAttachment } from "./antigravity-attachments.js";
 import { projectAntigravityMedia, provenGeneratedPaths } from "./antigravity-media.js";
-import { AntigravityQueueManager } from "./antigravity-queue.js";
+import { AntigravityQueueManager, type AntigravitySendOptions } from "./antigravity-queue.js";
 import { projectTrajectoryUsage, projectQuotaGroups, projectLegacyModelQuotas } from "./antigravity-usage.js";
 import { AntigravityAcpBackend } from "./antigravity-acp.js";
 import { readAntigravitySwarm } from "./antigravity-swarm.js";
@@ -25,8 +25,102 @@ type Endpoint = { port: number; token: string; pid: number; authMode?: "csrf" | 
 const endpointAuthHeaders = (endpoint: Endpoint): Record<string, string> =>
   endpoint.authMode === "bearer" ? { authorization: `Bearer ${endpoint.token}` } : { "x-codeium-csrf-token": endpoint.token };
 const object = (value: unknown): value is Obj => typeof value === "object" && value !== null && !Array.isArray(value);
+const validConversationId = (value: unknown): string | null =>
+  typeof value === "string" && UUID.test(value) ? value : null;
+
+/** Identify subagents and hidden/non-interactive workflow children without misclassifying agentapi top-level sessions. */
+export function conversationHierarchy(id: string, row: Obj): { parentId: string | null; isSubagent: boolean } {
+  const meta = object(row.trajectoryMetadata) ? row.trajectoryMetadata : {};
+  const sourceMeta = object(meta.sourceMetadata) ? meta.sourceMetadata : {};
+  const sourceTool = object(sourceMeta.tool) ? sourceMeta.tool : {};
+  const explicitParent = validConversationId(meta.parentConversationId);
+  const hideFromList = sourceMeta.hideFromConversationList === true;
+  const nonInteractive = meta.interactionMode === "INTERACTION_MODE_NON_INTERACTIVE";
+  const hasSubagentSpec = object(meta.subagentSpec);
+  const nestedDepth = typeof meta.nestingDepth === "number" && Number.isFinite(meta.nestingDepth) && meta.nestingDepth > 0;
+  const isSubagent = explicitParent !== null || hideFromList || nonInteractive || hasSubagentSpec || nestedDepth;
+  const toolParent = isSubagent ? validConversationId(sourceTool.conversationId) : null;
+  const rootId = validConversationId(meta.rootConversationId);
+  const rootParent = isSubagent && rootId && rootId !== id ? rootId : null;
+  return {
+    parentId: explicitParent ?? toolParent ?? rootParent,
+    isSubagent,
+  };
+}
 const failure = (code: string, message: string, statusCode = 503, preDispatch = false) =>
   Object.assign(new Error(message), { code, statusCode, ...(preDispatch ? { preDispatch: true } : {}) });
+
+const SUMMARY_CHUNK_SIZE = 100;
+const INITIAL_SUMMARY_SETTLE_MS = 120;
+
+export type DaemonHubDescriptor = { pid: number; port: number; token: string; mtimeMs: number };
+
+/** Read recent daemon/hub_*.json descriptors written by Antigravity 2.39+ (newest first). */
+export async function readDaemonHubDescriptors(
+  daemonDir = process.env.ANTIGRAVITY_DAEMON_DIR || join(homedir(), ".gemini", "antigravity", "daemon"),
+): Promise<DaemonHubDescriptor[]> {
+  let entries: string[];
+  try {
+    entries = await readdir(daemonDir);
+  } catch {
+    return [];
+  }
+  const files = entries.filter((name) => /^hub_\d+\.json$/i.test(name));
+  if (files.length === 0) return [];
+  const candidates = (await Promise.all(files.map(async (name) => {
+    const fullPath = join(daemonDir, name);
+    try {
+      const info = await stat(fullPath);
+      return info.isFile() ? { fullPath, mtimeMs: info.mtimeMs } : null;
+    } catch {
+      return null;
+    }
+  }))).filter((entry): entry is { fullPath: string; mtimeMs: number } => entry !== null)
+    .sort((a, b) => b.mtimeMs - a.mtimeMs)
+    .slice(0, 24);
+  const descriptors: DaemonHubDescriptor[] = [];
+  for (const item of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(await readFile(item.fullPath, "utf8"));
+      if (object(parsed)
+        && Number.isInteger(parsed.pid) && parsed.pid > 0
+        && Number.isInteger(parsed.httpPort) && parsed.httpPort > 0 && parsed.httpPort < 65536
+        && typeof parsed.csrfToken === "string" && parsed.csrfToken.length >= 16) {
+        descriptors.push({ pid: parsed.pid, port: parsed.httpPort, token: parsed.csrfToken, mtimeMs: item.mtimeMs });
+      }
+    } catch {
+      // Ignore malformed or concurrently rewritten daemon files.
+    }
+  }
+  return descriptors;
+}
+
+/** Combine verified hub process PIDs with daemon descriptors (2.39+) and legacy CLI-token endpoints. */
+export function selectVerifiedHubEndpoints(
+  trustedPids: ReadonlySet<number>,
+  daemonDescriptors: readonly DaemonHubDescriptor[],
+  legacyEndpoints: readonly Endpoint[],
+): Endpoint[] {
+  const result: Endpoint[] = [];
+  const seen = new Set<string>();
+  const add = (ep: Endpoint) => {
+    const key = `${ep.pid}:${ep.port}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    result.push(ep);
+  };
+  for (const desc of daemonDescriptors) {
+    if (trustedPids.has(desc.pid)) {
+      add({ pid: desc.pid, port: desc.port, token: desc.token });
+    }
+  }
+  for (const ep of legacyEndpoints) {
+    if (trustedPids.has(ep.pid)) {
+      add(ep);
+    }
+  }
+  return result;
+}
 
 /** Discover only the installed hub child and its loopback listeners; never log credentials. */
 async function discoverHub(): Promise<Endpoint[]> {
@@ -35,21 +129,37 @@ $root=Join-Path $env:LOCALAPPDATA 'Programs\antigravity'
 $main=Join-Path $root 'Antigravity.exe'
 $server=Join-Path $root 'resources\bin\language_server.exe'
 $all=Get-CimInstance Win32_Process
-$net=& netstat.exe -ano -p tcp
-$result=@()
+$net=$null
+$pids=@()
+$legacy=@()
 foreach($p in $all){
  if($p.ExecutablePath -ine $server -or $p.CommandLine -notmatch '--subclient_type\s+hub\b' -or $p.CommandLine -notmatch '--standalone\b'){continue}
  $parent=$all | Where-Object { $_.ProcessId -eq $p.ParentProcessId } | Select-Object -First 1
  if(!$parent -or $parent.ExecutablePath -ine $main){continue}
- if($p.CommandLine -notmatch '--csrf_token\s+([^\s"]+)'){continue}
- $token=$Matches[1]
- foreach($line in $net){if($line -match '^\s*TCP\s+127\.0\.0\.1:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$' -and [int]$Matches[2] -eq $p.ProcessId){$result+=@{pid=[int]$p.ProcessId;port=[int]$Matches[1];token=$token}}}
+ $pids+=[int]$p.ProcessId
+ if($p.CommandLine -match '--csrf_token\s+([^\s"]+)'){
+  $token=$Matches[1]
+  if($null -eq $net){$net=& netstat.exe -ano -p tcp}
+  foreach($line in $net){if($line -match '^\s*TCP\s+127\.0\.0\.1:(\d+)\s+\S+\s+LISTENING\s+(\d+)\s*$' -and [int]$Matches[2] -eq $p.ProcessId){$legacy+=@{pid=[int]$p.ProcessId;port=[int]$Matches[1];token=$token}}}
+ }
 }
-ConvertTo-Json -InputObject @($result) -Compress`;
+ConvertTo-Json -InputObject @{pids=@($pids);legacy=@($legacy)} -Compress`;
   try {
-    const { stdout } = await exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", program], { timeout: 10_000, maxBuffer: 100_000, windowsHide: true });
+    const [{ stdout }, daemonDescriptors] = await Promise.all([
+      exec("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", program], { timeout: 10_000, maxBuffer: 100_000, windowsHide: true }),
+      readDaemonHubDescriptors(),
+    ]);
     const parsed: unknown = JSON.parse(stdout);
-    return Array.isArray(parsed) ? parsed.filter((x): x is Endpoint => object(x) && Number.isInteger(x.pid) && Number.isInteger(x.port) && x.port > 0 && x.port < 65536 && typeof x.token === "string" && x.token.length >= 16) : [];
+    if (!object(parsed)) return [];
+    const trustedPids = new Set<number>(
+      Array.isArray(parsed.pids)
+        ? parsed.pids.filter((x: unknown): x is number => Number.isInteger(x) && (x as number) > 0)
+        : [],
+    );
+    const legacy = Array.isArray(parsed.legacy)
+      ? parsed.legacy.filter((x): x is Endpoint => object(x) && Number.isInteger(x.pid) && Number.isInteger(x.port) && x.port > 0 && x.port < 65536 && typeof x.token === "string" && x.token.length >= 16)
+      : [];
+    return selectVerifiedHubEndpoints(trustedPids, daemonDescriptors, legacy);
   } catch { return []; }
 }
 
@@ -101,11 +211,27 @@ export async function discoverBridgeOrHub(dataDir?: string, controlToken?: strin
 
 export type CreationReceipt = { id: string; initialAccepted: boolean };
 
+export type AntigravitySummaryNotificationItem = {
+  id: string;
+  title: string;
+  status: string;
+  stepCount: number;
+  waitingCount: number;
+  isSubagent: boolean;
+  parentId?: string | null;
+  hasQueuedWork?: boolean;
+};
+
+export type AntigravitySummaryListener = (
+  conversations: AntigravitySummaryNotificationItem[],
+  isBaseline: boolean,
+) => void;
+
 export interface AntigravityBackend {
   summaries(): Promise<{ conversations: Obj[]; streamState: string; transport?: string; projects?: Array<{ id: string; name: string }>; projectState?: string }>;
   steps(id: string, before: number | undefined, limit: number): Promise<Obj>;
   usage(id: string, includeQuota?: boolean): Promise<Obj>;
-  send(id: string, text: string, commandId: string, modelId?: string, attachments?: ResolvedAntigravityAttachment[]): Promise<void>;
+  send(id: string, text: string, commandId: string, modelId?: string, attachments?: ResolvedAntigravityAttachment[], options?: AntigravitySendOptions): Promise<void>;
   stop(id: string): Promise<void>;
   interaction(id: string, body: Obj): Promise<void>;
   create(sourceId: string, text: string, commandId: string, modelId?: string, workspacePaths?: string[], attachments?: ResolvedAntigravityAttachment[]): Promise<string | CreationReceipt>;
@@ -113,6 +239,8 @@ export interface AntigravityBackend {
   workspaces(): Promise<{ workspaces: Array<{ path: string; name: string }> }>;
   acknowledge?(id: string): Promise<void>;
   claims?(id: string): boolean;
+  subscribeSummaryUpdates?(listener: AntigravitySummaryListener): () => void;
+  hasQueuedWork?(id: string): boolean;
   close(): void;
 }
 
@@ -146,6 +274,46 @@ export class LocalAntigravityBackend implements AntigravityBackend {
   #modelCache: { at: number; value: Array<{ id: string; label: string; model: string }> } | undefined;
   #modelRequest: Promise<Array<{ id: string; label: string; model: string }>> | undefined;
   #projectCreation: Promise<unknown> = Promise.resolve();
+  #summaryListeners = new Set<AntigravitySummaryListener>();
+  #hasEstablishedBaseline = false;
+
+  subscribeSummaryUpdates(listener: AntigravitySummaryListener): () => void {
+    this.#summaryListeners.add(listener);
+    if (!this.#closed) {
+      if (this.#hasEstablishedBaseline && this.#rows.size > 0) {
+        const snapshot = [...this.#rows].map(([id, row]) => this.#toNotificationItem(id, row));
+        try { listener(snapshot, true); } catch { /* ignore listener errors */ }
+      }
+      this.#connect();
+    }
+    return () => {
+      this.#summaryListeners.delete(listener);
+    };
+  }
+
+  #toNotificationItem(id: string, row: Obj): AntigravitySummaryNotificationItem {
+    const effective = this.#effectiveRowState(id, row);
+    const { parentId, isSubagent } = conversationHierarchy(id, row);
+    const hasQueuedWork = ["queuedMessages", "queuedUserInputs", "queuedSends", "pendingUserMessages", "queuedSteps"]
+      .some((key) => Array.isArray(row[key]) && (row[key] as unknown[]).length > 0);
+    return {
+      id,
+      title: typeof row.summary === "string" && row.summary.trim() ? row.summary.slice(0, 500) : "未命名会话",
+      status: effective.status,
+      stepCount: effective.totalSteps,
+      waitingCount: countActionableWaitingSteps(row),
+      isSubagent,
+      parentId,
+      hasQueuedWork,
+    };
+  }
+
+  #emitSummaryUpdates(items: AntigravitySummaryNotificationItem[], isBaseline: boolean): void {
+    if (items.length === 0 || this.#summaryListeners.size === 0) return;
+    for (const listener of this.#summaryListeners) {
+      try { listener(items, isBaseline); } catch { /* ignore listener errors */ }
+    }
+  }
 
   async #getEndpoint(): Promise<Endpoint> {
     if (this.#endpoint) return this.#endpoint;
@@ -273,6 +441,7 @@ export class LocalAntigravityBackend implements AntigravityBackend {
       const ready = () => { if (!resolved) { resolved = true; resolve(); } };
       const timer = setTimeout(ready, 2500); timer.unref();
       let probeTimer: NodeJS.Timeout | undefined;
+      let initialFlushTimer: NodeJS.Timeout | undefined;
       void (async () => {
         let replacement = new Map<string, Obj>();
         try {
@@ -307,7 +476,30 @@ export class LocalAntigravityBackend implements AntigravityBackend {
             body, signal: abort.signal, redirect: "error",
           });
           if (!response.ok || !response.body) throw new Error("stream unavailable");
-          const reader = response.body.getReader(); let buffer: Buffer = Buffer.alloc(0); let started = false;
+          const reader = response.body.getReader();
+          let buffer: Buffer = Buffer.alloc(0);
+          let started = false;
+          let initialPending = true;
+          const initialUpdatedIds = new Set<string>();
+          const flushInitial = () => {
+            if (initialFlushTimer) { clearTimeout(initialFlushTimer); initialFlushTimer = undefined; }
+            if (!initialPending) return;
+            initialPending = false;
+            const isBaseline = !this.#hasEstablishedBaseline;
+            this.#hasEstablishedBaseline = true;
+            this.#state = "ready";
+            ready();
+            if (initialUpdatedIds.size > 0 && this.#summaryListeners.size > 0) {
+              const items = [...initialUpdatedIds]
+                .map((id) => {
+                  const row = this.#rows.get(id);
+                  return row ? this.#toNotificationItem(id, row) : null;
+                })
+                .filter((item): item is AntigravitySummaryNotificationItem => item !== null);
+              this.#emitSummaryUpdates(items, isBaseline);
+            }
+            initialUpdatedIds.clear();
+          };
           for (;;) {
             const next = await reader.read(); if (next.done) throw new Error("stream closed");
             buffer = Buffer.concat([buffer, Buffer.from(next.value)]);
@@ -320,9 +512,42 @@ export class LocalAntigravityBackend implements AntigravityBackend {
               const frame: unknown = JSON.parse(bytes.toString("utf8"));
               if (!object(frame)) throw new Error("invalid frame");
               if (!started) { this.#rows = replacement; started = true; }
-              if (object(frame.updates)) for (const [id, value] of Object.entries(frame.updates)) if (UUID.test(id) && object(value) && value.cloud !== true) this.#rows.set(id, value);
-              if (Array.isArray(frame.deletes)) for (const id of frame.deletes) if (typeof id === "string") this.#rows.delete(id);
-              this.#state = "ready"; ready();
+              const updatedIds: string[] = [];
+              const rawUpdateCount = object(frame.updates) ? Object.keys(frame.updates).length : 0;
+              if (object(frame.updates)) {
+                for (const [id, value] of Object.entries(frame.updates)) {
+                  if (UUID.test(id) && object(value) && value.cloud !== true) {
+                    this.#rows.set(id, value);
+                    updatedIds.push(id);
+                  }
+                }
+              }
+              if (Array.isArray(frame.deletes)) {
+                for (const id of frame.deletes) {
+                  if (typeof id === "string") {
+                    this.#rows.delete(id);
+                    initialUpdatedIds.delete(id);
+                  }
+                }
+              }
+              if (initialPending) {
+                for (const id of updatedIds) initialUpdatedIds.add(id);
+                if (rawUpdateCount < SUMMARY_CHUNK_SIZE) {
+                  flushInitial();
+                } else {
+                  if (initialFlushTimer) clearTimeout(initialFlushTimer);
+                  initialFlushTimer = setTimeout(flushInitial, INITIAL_SUMMARY_SETTLE_MS);
+                  initialFlushTimer.unref();
+                }
+              } else if (updatedIds.length > 0 && this.#summaryListeners.size > 0) {
+                const items = updatedIds
+                  .map((id) => {
+                    const row = this.#rows.get(id);
+                    return row ? this.#toNotificationItem(id, row) : null;
+                  })
+                  .filter((item): item is AntigravitySummaryNotificationItem => item !== null);
+                this.#emitSummaryUpdates(items, false);
+              }
             }
           }
         } catch {
@@ -330,6 +555,7 @@ export class LocalAntigravityBackend implements AntigravityBackend {
           if (!this.#closed) this.#state = "reconnecting";
         } finally {
           clearTimeout(timer);
+          if (initialFlushTimer) clearTimeout(initialFlushTimer);
           if (probeTimer) clearInterval(probeTimer);
           ready();
           if (this.#stream === abort) this.#stream = undefined;
@@ -360,7 +586,7 @@ export class LocalAntigravityBackend implements AntigravityBackend {
       const ids = list.projectIds.filter((id: unknown): id is string => typeof id === "string" && id.length > 0 && id.length <= 200).slice(0, 1000);
       const result = ids.length ? await this.#read("ReadProjects", { ids }) : { projects: [] };
       if (!Array.isArray(result.projects)) throw new Error("Invalid projects");
-      this.#projects = result.projects.filter((p: unknown): p is Obj => object(p) && ids.includes(p.id) && typeof p.name === "string")
+      this.#projects = result.projects.filter((p: unknown): p is Obj => object(p) && ids.includes(p.id) && typeof p.name === "string" && !p.sidecar)
         .map((p: Obj) => ({ id: p.id as string, name: (p.name as string).slice(0, 500) }));
       let next = 0;
       const workers = Array.from({ length: Math.min(4, missing.length) }, async () => {
@@ -387,21 +613,29 @@ export class LocalAntigravityBackend implements AntigravityBackend {
     const projectsById = new Map(this.#projects.map((project) => [project.id, project]));
     const projectFor = (id: string, row: Obj): { id: string; name: string } | undefined => {
       const meta = object(row.trajectoryMetadata) ? row.trajectoryMetadata : {};
-      const parentId = typeof meta.parentConversationId === "string" ? meta.parentConversationId : "";
-      const projectId = this.#projectIds.get(id) ?? (typeof meta.projectId === "string" ? meta.projectId : null) ?? this.#projectIds.get(parentId);
+      const { parentId } = conversationHierarchy(id, row);
+      const projectId = this.#projectIds.get(id) ?? (typeof meta.projectId === "string" ? meta.projectId : null) ?? (parentId ? this.#projectIds.get(parentId) : undefined);
       return projectId ? projectsById.get(projectId) : undefined;
     };
     return { transport: "desktop", projects: this.#projects, projectState: this.#projectState, conversations: [...this.#rows].map(([id, row]) => {
       const effective = this.#effectiveRowState(id, row);
+      const { parentId, isSubagent } = conversationHierarchy(id, row);
+      const sourceTitle = object(row.trajectoryMetadata) && object(row.trajectoryMetadata.sourceMetadata) && object(row.trajectoryMetadata.sourceMetadata.tool)
+        && typeof row.trajectoryMetadata.sourceMetadata.tool.title === "string"
+        ? row.trajectoryMetadata.sourceMetadata.tool.title.trim()
+        : "";
+      const title = typeof row.summary === "string" && row.summary.trim()
+        ? row.summary.slice(0, 500)
+        : (sourceTitle ? sourceTitle.slice(0, 500) : "未命名会话");
       return {
-        id, ...(projectFor(id, row) ? { project: projectFor(id, row) } : {}), title: typeof row.summary === "string" && row.summary.trim() ? row.summary.slice(0, 500) : "未命名会话",
+        id, ...(projectFor(id, row) ? { project: projectFor(id, row) } : {}), title,
         status: effective.status, stepCount: effective.totalSteps,
         updatedAt: typeof row.lastModifiedTime === "string" ? row.lastModifiedTime : null,
         createdAt: typeof row.createdTime === "string" ? row.createdTime : null,
-        waitingCount: Array.isArray(row.waitingSteps) ? row.waitingSteps.length : 0,
+        waitingCount: countActionableWaitingSteps(row),
         workspaces: sourceWorkspaceUris(row).map(workspaceLabel).filter(Boolean),
-        parentId: object(row.trajectoryMetadata) && typeof row.trajectoryMetadata.parentConversationId === "string" ? row.trajectoryMetadata.parentConversationId : null,
-        isSubagent: object(row.trajectoryMetadata) && typeof row.trajectoryMetadata.parentConversationId === "string" && row.trajectoryMetadata.parentConversationId !== "",
+        parentId,
+        isSubagent,
         sendAvailable: false, sendUnavailableReason: "请打开会话检查发送配置。",
       };
     }).sort((a, b) => String(b.updatedAt ?? "").localeCompare(String(a.updatedAt ?? ""))), streamState: this.#state };
@@ -663,8 +897,7 @@ export class LocalAntigravityBackend implements AntigravityBackend {
       const candidates = [...this.#rows.entries()]
         .filter(([candidateId, row]) => {
           if (candidateId === excludeId) return false;
-          const meta = object(row.trajectoryMetadata) ? row.trajectoryMetadata : {};
-          if (typeof meta.parentConversationId === "string" && meta.parentConversationId) return false;
+          if (conversationHierarchy(candidateId, row).isSubagent) return false;
           return Number.isSafeInteger(row.stepCount) && row.stepCount > 0;
         })
         .sort((a, b) => String(b[1].lastModifiedTime ?? "").localeCompare(String(a[1].lastModifiedTime ?? "")))
@@ -746,7 +979,7 @@ export class LocalAntigravityBackend implements AntigravityBackend {
     return { ...config, plannerConfig: { ...planner, planModel: model.model } };
   }
 
-  async send(id: string, text: string, commandId: string, modelId?: string, attachments?: ResolvedAntigravityAttachment[]): Promise<void> {
+  async send(id: string, text: string, commandId: string, modelId?: string, attachments?: ResolvedAntigravityAttachment[], options?: AntigravitySendOptions): Promise<void> {
     if (this.#sending.has(id)) throw failure("ANTIGRAVITY_BUSY", "已有消息正在提交。", 409, true);
     this.#sending.add(id);
     try {
@@ -754,7 +987,10 @@ export class LocalAntigravityBackend implements AntigravityBackend {
       this.#requireLiveSummary();
       if (modelId !== undefined) await this.#resolveModel(modelId);
       const effective = this.#effectiveRowState(id, row);
-      if (effective.status !== "CASCADE_RUN_STATUS_IDLE") throw failure("ANTIGRAVITY_BUSY", "会话正在运行，请等待结束后发送。", 409, true);
+      const injectRunning = options?.deliveryStrategy === "MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION";
+      if (!injectRunning && effective.status !== "CASCADE_RUN_STATUS_IDLE") {
+        throw failure("ANTIGRAVITY_BUSY", "会话正在运行，请等待结束后发送。", 409, true);
+      }
       const historical = await this.#getHistoricalConfig(id, row);
       if (!historical) throw failure("ANTIGRAVITY_SEND_UNAVAILABLE", "未找到上次发送配置，请在电脑端处理。", 503, true);
       const cascadeConfig = await this.#selectModel(historical.config, modelId);
@@ -767,6 +1003,7 @@ export class LocalAntigravityBackend implements AntigravityBackend {
         ...(prepared.media.length > 0 ? { media: prepared.media } : {}),
         cascadeConfig,
         ...(historical.agent ? { customAgentSpec: historical.agent } : {}),
+        ...(options?.deliveryStrategy ? { deliveryStrategy: options.deliveryStrategy } : {}),
         clientMessageId: commandId,
       }, { "x-relay-allow-agentapi": modelId === undefined && !hasAttachments ? "1" : "0" });
       this.#pendingRuns.set(id, { at: Date.now(), minStepCount: baseStepCount + 1 });
@@ -975,6 +1212,29 @@ function pendingFromWaiting(value: unknown): Obj | null {
   return { kind: "askQuestion", index: value.stepIndex, trajectoryId: source.trajectoryId, questions: question.questions };
 }
 
+/**
+ * Count only user-answerable askQuestion waiting steps, matching what steps()
+ * can actually render on mobile. Filters out stale/CLI permission prompts
+ * (e.g. requestedInteraction.permission) and duplicates so the home screen
+ * never shows a phantom "waiting for reply" card with nothing inside.
+ */
+function countActionableWaitingSteps(row: Obj): number {
+  const waiting = Array.isArray(row.waitingSteps) ? row.waitingSteps : [];
+  const seen = new Set<string>();
+  for (const entry of waiting) {
+    if (!object(entry) || !object(entry.step) || !Number.isSafeInteger(entry.stepIndex) || entry.stepIndex < 0) continue;
+    const step = entry.step;
+    if (typeof step.status !== "string" || !step.status.includes("WAITING")) continue;
+    const question = questionForStep(step);
+    if (!question || !Array.isArray(question.questions) || question.questions.length === 0) continue;
+    const source = object(step.metadata) && object(step.metadata.sourceTrajectoryStepInfo)
+      ? step.metadata.sourceTrajectoryStepInfo : null;
+    const traj = source && typeof source.trajectoryId === "string" ? source.trajectoryId : "";
+    seen.add(`${traj}:${entry.stepIndex}`);
+  }
+  return seen.size;
+}
+
 type DesktopQueuedSend = {
   id: string;
   text: string;
@@ -1056,7 +1316,169 @@ export function extractDesktopQueuedSends(row: Obj, items: Obj[], startIndex: nu
   return result;
 }
 
-function projectStep(step: Obj, index: number): Obj {
+export type StepChecklistStatus = "done" | "in_progress" | "pending" | "skipped" | "failed";
+export type StepChecklistItem = { title: string; status: StepChecklistStatus };
+
+const STEP_PREFIX_ZH: Readonly<Record<string, string>> = {
+  ran: "运行",
+  running: "正在运行",
+  analyzed: "查看",
+  read: "查看",
+  viewed: "查看",
+  created: "新建",
+  wrote: "写入",
+  edited: "修改",
+  updated: "更新",
+  modified: "修改",
+  deleted: "删除",
+  removed: "删除",
+  searched: "搜索",
+  found: "查找",
+  listed: "列出",
+  started: "启动",
+  launched: "启动",
+  called: "调用",
+  checked: "检查",
+  fetched: "获取",
+  loaded: "加载",
+  saved: "保存",
+  errored: "出错",
+  failed: "失败",
+  canceled: "已取消",
+  cancelled: "已取消",
+  waiting: "等待中",
+};
+
+const TOOL_FALLBACK_ZH: Readonly<Record<string, string>> = {
+  set_conversation_title: "更新会话标题",
+  update_focus: "更新当前阶段",
+  update_steps: "更新步骤清单",
+  run_command: "运行命令",
+  read_file: "查看文件",
+  write_file: "写入文件",
+  edit_file: "修改文件",
+  search_web: "搜索网页",
+  invoke_subagent: "启动子代理",
+};
+
+export function parseDurationSeconds(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    return Math.round(value * 10) / 10;
+  }
+  if (typeof value !== "string") return null;
+  const match = /^\s*(\d+(?:\.\d+)?)s\s*$/i.exec(value);
+  if (!match) return null;
+  const parsed = Number(match[1]);
+  return Number.isFinite(parsed) && parsed >= 0 ? Math.round(parsed * 10) / 10 : null;
+}
+
+export function parseChecklistMarkdown(markdown: unknown): StepChecklistItem[] {
+  if (typeof markdown !== "string" || !markdown.trim()) return [];
+  const items: StepChecklistItem[] = [];
+  for (const rawLine of markdown.split(/\r?\n/u)) {
+    const match = /^\s*[-*]\s*\[([xX>\-~! ])\]\s+(.+?)\s*$/u.exec(rawLine);
+    if (!match) continue;
+    const marker = match[1]!;
+    const title = match[2]!.trim().slice(0, 200);
+    if (!title) continue;
+    const status: StepChecklistStatus =
+      marker === "x" || marker === "X" ? "done"
+        : marker === ">" || marker === "~" ? "in_progress"
+          : marker === "-" ? "skipped"
+            : marker === "!" ? "failed"
+              : "pending";
+    items.push({ title, status });
+    if (items.length >= 20) break;
+  }
+  return items;
+}
+
+function fileNameFromUri(uri: unknown): string {
+  if (typeof uri !== "string" || !uri.trim()) return "";
+  const local = workspaceLabel(uri);
+  if (local) return basename(local);
+  try {
+    const decoded = decodeURIComponent(uri);
+    const tail = decoded.replace(/[\\/]+$/u, "").split(/[\\/]/u).at(-1) ?? "";
+    return tail.slice(0, 120);
+  } catch {
+    return "";
+  }
+}
+
+function formatRenderTitleParts(parts: unknown): { text: string; hasAgent: boolean; subagentId?: string } {
+  if (!Array.isArray(parts) || parts.length === 0) return { text: "", hasAgent: false };
+  const pieces: string[] = [];
+  let hasAgent = false;
+  let subagentId: string | undefined;
+  let seenFile = false;
+  for (const part of parts) {
+    if (!object(part)) continue;
+    if (typeof part.text === "string" && part.text.trim()) {
+      const text = part.text.trim()
+        .replace(/·\s*Exited with code (\d+)/giu, "· 退出码 $1")
+        .replace(/^Exited with code (\d+)$/iu, "退出码 $1")
+        .slice(0, 200);
+      pieces.push(text);
+      continue;
+    }
+    if (object(part.agent)) {
+      hasAgent = true;
+      const agentTitle = typeof part.agent.title === "string" ? part.agent.title.trim().slice(0, 120) : "";
+      if (agentTitle) pieces.push(agentTitle);
+      if (typeof part.agent.conversationId === "string" && UUID.test(part.agent.conversationId)) {
+        subagentId = part.agent.conversationId;
+      }
+      continue;
+    }
+    if (object(part.file)) {
+      const name = fileNameFromUri(part.file.uri);
+      if (name) {
+        seenFile = true;
+        const start = Number.isSafeInteger(part.file.startLine) && part.file.startLine > 0 ? part.file.startLine : null;
+        const end = Number.isSafeInteger(part.file.endLine) && part.file.endLine > 0 ? part.file.endLine : null;
+        const range = start !== null ? (end !== null && end !== start ? ` L${start}-${end}` : ` L${start}`) : "";
+        pieces.push(`${name}${range}`);
+      }
+      continue;
+    }
+    if (object(part.fileDiff)) {
+      const diffStats = object(part.fileDiff.diffStats) ? part.fileDiff.diffStats : {};
+      const add = Number.isSafeInteger(diffStats.additions) && diffStats.additions > 0 ? diffStats.additions : 0;
+      const del = Number.isSafeInteger(diffStats.deletions) && diffStats.deletions > 0 ? diffStats.deletions : 0;
+      const statText = [add ? `+${add}` : "", del ? `-${del}` : ""].filter(Boolean).join("/");
+      if (!seenFile) {
+        const name = fileNameFromUri(part.fileDiff.uri);
+        if (name) {
+          seenFile = true;
+          pieces.push(statText ? `${name} (${statText})` : name);
+          continue;
+        }
+      }
+      if (statText) pieces.push(`(${statText})`);
+      continue;
+    }
+    if (object(part.url)) {
+      const title = typeof part.url.title === "string" ? part.url.title.trim().slice(0, 120) : "";
+      const href = typeof part.url.href === "string" ? part.url.href.trim() : "";
+      if (title) pieces.push(title);
+      else if (href) {
+        try { pieces.push(new URL(href).hostname); } catch { pieces.push(href.slice(0, 80)); }
+      }
+    }
+  }
+  return { text: pieces.join(" ").trim(), hasAgent, ...(subagentId ? { subagentId } : {}) };
+}
+
+function translateStepPrefix(rawPrefix: string, hasAgent: boolean): string {
+  const cleaned = rawPrefix.trim();
+  if (!cleaned) return "";
+  const key = cleaned.toLowerCase();
+  if (hasAgent && (key === "started" || key === "launched")) return "启动子代理";
+  return STEP_PREFIX_ZH[key] ?? cleaned;
+}
+
+export function projectStep(step: Obj, index: number): Obj {
   const type = typeof step.type === "string" ? step.type : "unknown";
   const status = typeof step.status === "string" ? step.status : "unknown";
   const messages: Obj[] = [];
@@ -1065,7 +1487,12 @@ function projectStep(step: Obj, index: number): Obj {
     if (Array.isArray(step.userInput.items)) for (const item of step.userInput.items) if (object(item)) add("user", item.text);
     if (messages.length === 0) add("user", step.userInput.userResponse);
   }
-  if (object(step.plannerResponse)) { add("reasoning", step.plannerResponse.thinking); add("assistant", step.plannerResponse.modifiedResponse || step.plannerResponse.response); }
+  let thinkingDurationSec: number | null = null;
+  if (object(step.plannerResponse)) {
+    add("reasoning", step.plannerResponse.thinking);
+    add("assistant", step.plannerResponse.modifiedResponse || step.plannerResponse.response);
+    thinkingDurationSec = parseDurationSeconds(step.plannerResponse.thinkingDuration);
+  }
   if (object(step.errorMessage)) add("tool", step.errorMessage.error);
   if (object(step.systemMessage)) add("tool", step.systemMessage.message);
   const metadata = object(step.metadata) ? step.metadata : {};
@@ -1075,11 +1502,81 @@ function projectStep(step: Obj, index: number): Obj {
   const payload = object(result.payload) ? result.payload : step;
   const render = object(result.stepRenderInfo) ? result.stepRenderInfo : {};
   const toolName = typeof call.name === "string" ? call.name.slice(0, 200) : "";
-  const label = [typeof render.titlePrefix === "string" ? render.titlePrefix : "", toolName].filter(Boolean).join(" · ");
+  const renderTitle = typeof render.title === "string" ? render.title.trim().slice(0, 300) : "";
+  const renderPrefix = typeof render.titlePrefix === "string" ? render.titlePrefix.trim() : "";
+  const parts = formatRenderTitleParts(render.titleParts);
+
+  let kind: "focus" | "steps" | "tool" | undefined;
+  let focus: string | undefined;
+  let checklist: StepChecklistItem[] | undefined;
+  let label = "";
+
+  if (toolName === "update_focus") {
+    kind = "focus";
+    if (renderTitle) {
+      focus = renderTitle;
+      label = renderTitle;
+    } else {
+      label = TOOL_FALLBACK_ZH.update_focus ?? "更新当前阶段";
+    }
+  } else if (toolName === "update_steps") {
+    kind = "steps";
+    const parsedChecklist = parseChecklistMarkdown(render.markdown);
+    if (parsedChecklist.length > 0) {
+      checklist = parsedChecklist;
+      const doneCount = parsedChecklist.filter((item) => item.status === "done").length;
+      const activeItem = parsedChecklist.find((item) => item.status === "in_progress");
+      label = activeItem
+        ? `${activeItem.title}（${doneCount}/${parsedChecklist.length}）`
+        : `步骤清单（已完成 ${doneCount}/${parsedChecklist.length}）`;
+    } else {
+      label = renderTitle || (TOOL_FALLBACK_ZH.update_steps ?? "更新步骤清单");
+    }
+  } else {
+    const zhPrefix = translateStepPrefix(renderPrefix, parts.hasAgent);
+    if (parts.text) {
+      label = zhPrefix ? `${zhPrefix} · ${parts.text}` : parts.text;
+    } else if (renderTitle) {
+      label = zhPrefix ? `${zhPrefix} · ${renderTitle}` : renderTitle;
+    } else if (toolName === "call_mcp_tool") {
+      const mcpTool = object(step.mcpTool) ? step.mcpTool : object(payload.mcpTool) ? payload.mcpTool : null;
+      const mcpName = object(mcpTool?.toolCall) && typeof mcpTool.toolCall.name === "string" ? mcpTool.toolCall.name.trim() : "";
+      label = mcpName ? `调用工具 · ${TOOL_FALLBACK_ZH[mcpName] ?? mcpName}` : "调用工具";
+    } else {
+      const fallbackTool = TOOL_FALLBACK_ZH[toolName] ?? toolName;
+      label = [zhPrefix, fallbackTool].filter(Boolean).join(" · ");
+    }
+    if (label) kind = "tool";
+  }
+
   const tool = [payload.runCommand, payload.viewFile, payload.searchWeb, payload.codeAction].find(object) ?? {};
-  const detail = [tool.commandLine, tool.absolutePathUri, tool.query, tool.summary, tool.combinedOutput, tool.content]
-    .filter((part): part is string => typeof part === "string" && part.trim().length > 0).join("\n").slice(0, 12_000);
-  return { index, type, status, messages, ...(label ? { label } : {}), ...(detail ? { detail } : {}) };
+  const rawDetailParts = [
+    tool.commandLine,
+    tool.absolutePathUri,
+    tool.query,
+    tool.summary,
+    tool.combinedOutput,
+    tool.content,
+    kind === "steps" && typeof render.markdown === "string" ? render.markdown : undefined,
+  ];
+  const detail = rawDetailParts
+    .filter((part): part is string => typeof part === "string" && part.trim().length > 0)
+    .join("\n")
+    .slice(0, 12_000);
+
+  return {
+    index,
+    type,
+    status,
+    messages,
+    ...(kind ? { kind } : {}),
+    ...(focus ? { focus } : {}),
+    ...(checklist ? { checklist } : {}),
+    ...(parts.subagentId ? { subagentId: parts.subagentId } : {}),
+    ...(thinkingDurationSec !== null ? { thinkingDurationSec } : {}),
+    ...(label ? { label } : {}),
+    ...(detail ? { detail } : {}),
+  };
 }
 
 function filterBuiltinObjects(list: unknown, key: "name" | "builtinName", excluded: ReadonlySet<string>): unknown {
@@ -1129,6 +1626,8 @@ const sendBodySchema = commandSchema.extend({
   modelId: z.string().min(1).max(200).optional(),
   attachments: attachmentListSchema,
   queueWhenBusy: z.boolean().optional(),
+  priority: z.enum(["normal", "front"]).optional(),
+  delivery: z.enum(["default", "inject"]).optional(),
 });
 const sendSchema = sendBodySchema.refine(
   (value) => value.text.length > 0 || (value.attachments?.length ?? 0) > 0,
@@ -1233,6 +1732,7 @@ export function preferDesktopAntigravity(legacy: AntigravityBackend, acp: Antigr
     workspaces: async () => (await select()).workspaces(),
     acknowledge: async (id: string) => (await select(id)).acknowledge?.(id),
     claims: (id: string) => Boolean(acp.claims?.(id)),
+    subscribeSummaryUpdates: (listener: AntigravitySummaryListener) => legacy.subscribeSummaryUpdates?.(listener) ?? (() => {}),
     close() {
       closed = true;
       clearInterval(backgroundProbe);
@@ -1347,13 +1847,23 @@ export function registerAntigravityLocal(
     const id = idSchema.parse((request.params as Obj).id), body = sendSchema.parse(request.body);
     const resolvedAttachments = await resolveAntigravityAttachments(artifacts, body.attachments, mediaDataDir);
     const queueWhenBusy = body.queueWhenBusy === true;
+    const priority = body.priority === "front" ? "front" as const : "normal" as const;
+    const injectNow = body.delivery === "inject";
     const result = await once(request, body.commandId, "antigravity.send", {
       id,
       text: body.text,
       modelId: body.modelId ?? null,
       attachments: body.attachments ?? [],
       ...(queueWhenBusy ? { queueWhenBusy: true } : {}),
+      ...(priority === "front" ? { priority: "front" } : {}),
+      ...(injectNow ? { delivery: "inject" } : {}),
     }, async () => {
+      if (injectNow) {
+        await backend.send(id, body.text, body.commandId, body.modelId, resolvedAttachments, {
+          deliveryStrategy: "MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION",
+        });
+        return { accepted: true, queued: false, injected: true };
+      }
       const enqueue = () => {
         const queued = queue.enqueue({
           id: body.commandId,
@@ -1361,6 +1871,7 @@ export function registerAntigravityLocal(
           text: body.text,
           modelId: body.modelId ?? null,
           attachments: resolvedAttachments.map(({ artifactId, kind, name }) => ({ artifactId, kind, name })),
+          priority,
         });
         return { accepted: true, queued: true, queueId: queued.id };
       };
@@ -1388,9 +1899,28 @@ export function registerAntigravityLocal(
     const cancelled = await once(request, body.commandId, "antigravity.queue.cancel", { id, queueId }, async () => queue.cancel(id, queueId));
     return { data: { cancelled, queueId } };
   });
+  app.post("/api/v1/antigravity/conversations/:id/queue/:queueId/prioritize", async (request) => {
+    const params = request.params as Obj;
+    const id = idSchema.parse(params.id);
+    const queueId = z.string().min(8).max(200).parse(params.queueId);
+    const body = commandSchema.parse(request.body);
+    const prioritized = await once(request, body.commandId, "antigravity.queue.prioritize", { id, queueId }, async () => queue.prioritize(id, queueId));
+    return { data: { prioritized, queueId } };
+  });
+  app.post("/api/v1/antigravity/conversations/:id/queue/:queueId/inject", async (request) => {
+    const params = request.params as Obj;
+    const id = idSchema.parse(params.id);
+    const queueId = z.string().min(8).max(200).parse(params.queueId);
+    const body = commandSchema.parse(request.body);
+    const injected = await once(request, body.commandId, "antigravity.queue.inject", { id, queueId }, () => queue.injectNow(id, queueId));
+    return { data: { injected, queueId } };
+  });
   app.post("/api/v1/antigravity/conversations/:id/stop", async (request) => {
     const id = idSchema.parse((request.params as Obj).id), body = commandSchema.parse(request.body);
-    await once(request, body.commandId, "antigravity.stop", { id }, () => backend.stop(id));
+    await once(request, body.commandId, "antigravity.stop", { id }, async () => {
+      await backend.stop(id);
+      queue.wake();
+    });
     return { data: { accepted: true } };
   });
   app.post("/api/v1/antigravity/conversations/:id/interaction", async (request) => {
@@ -1405,5 +1935,6 @@ export function registerAntigravityLocal(
     });
     return { data: { acknowledged: true } };
   });
+  backend.hasQueuedWork = (id: string) => queue.hasPending(id);
   return backend;
 }

@@ -123,7 +123,7 @@ export class ArtifactStore {
     return record;
   }
 
-  async openStream(record: ArtifactRecord): Promise<NodeJS.ReadableStream> {
+  async openStream(record: ArtifactRecord, range?: { start: number; end: number }): Promise<NodeJS.ReadableStream> {
     const handle = await open(record.hostPath, "r");
     try {
       const canonicalPath = await this.#assertWithinRoot(record.hostPath, true);
@@ -134,7 +134,7 @@ export class ArtifactStore {
       if (handleInfo.dev !== pathInfo.dev || handleInfo.ino !== pathInfo.ino) {
         throw new Error("Artifact changed during validation");
       }
-      return handle.createReadStream({ autoClose: true });
+      return handle.createReadStream({ autoClose: true, ...range });
     } catch (error) {
       await handle.close();
       throw error;

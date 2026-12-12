@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
-import { csrfToken, eventSocket } from "./api";
+import { csrfToken, eventSocket, refreshCsrfToken } from "./api";
 import type { GatewayEvent } from "./contracts";
 import { desktopBridge, isDesktopEnvironment, type DesktopTaskNotificationEvent } from "./desktop";
 
@@ -182,7 +182,14 @@ export function useGatewayEvents(enabled: boolean, pollCodex = true): LiveConnec
     const connect = () => {
       if (stopped) return;
       if (needsPairingRecovery(isDesktopEnvironment(), csrfToken())) {
-        window.dispatchEvent(new CustomEvent("fangcun-auth-lost"));
+        void refreshCsrfToken().then((restored) => {
+          if (stopped) return;
+          if (restored !== null) {
+            connect();
+          } else {
+            window.dispatchEvent(new CustomEvent("fangcun-auth-lost"));
+          }
+        });
         return;
       }
       setState(reconnectAttempt === 0 ? "reconnecting" : "offline");

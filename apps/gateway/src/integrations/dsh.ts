@@ -7,7 +7,7 @@ import type { GatewayConfig } from "../config.js";
 import type { ArtifactStore } from "../files/artifact-store.js";
 
 const GET_PATHS = new Set(["/", "/api/status", "/api/session/stream", "/brand-logo/light", "/brand-logo/dark", "/app-icon"]);
-const DSH_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
+const DSH_CSP = "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'";
 
 // Match the existing Relay mobile tabs. The DSH chat keeps its original full
 // height, just as Relay hides its bottom tabs inside an individual conversation.

@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createBridgeHandler, extractLatestHttpPorts, parseLoopbackPort, SERVICE_PREFIX } from "../sidecars/bridge/bridge-core.mjs";
+import { createBridgeHandler, extractLatestHttpPorts, parseLoopbackPort, readDaemonHubPorts, SERVICE_PREFIX } from "../sidecars/bridge/bridge-core.mjs";
 
 const CASCADE_ID = "01a1ce49-20ed-7a40-b477-f8067c356482";
 const CONTROL_TOKEN = "bridge-test-control-token-1234567890abcd";
@@ -82,6 +82,8 @@ async function withBridgeFixture(run, options = {}) {
     dataDir: tempDir,
     controlTokenPath: tokenPath,
     logPaths: options.logPaths ?? [],
+    daemonDir: options.daemonDir !== undefined ? options.daemonDir : "",
+    isPidAlive: options.isPidAlive,
     staleConfirmDelayMs: options.staleConfirmDelayMs ?? 10,
     env: {
       ANTIGRAVITY_LS_ADDRESS: `localhost:${options.initialPort ?? upstreamPort}`,
@@ -274,4 +276,32 @@ test("parses loopback addresses and latest log ports accurately", () => {
     extractLatestHttpPorts("listening on random port at 50001 for HTTP\nother\nlistening on random port at 50002 for HTTP\nlistening on random port at 50001 for HTTP"),
     [50001, 50002],
   );
+});
+
+test("recovers upstream HTTP port from daemon/hub_*.json when log tail no longer contains startup line", async () => {
+  const daemonDir = await mkdtemp(join(tmpdir(), "ag-daemon-test-"));
+  try {
+    await withBridgeFixture(async ({ bridgeUrl, upstreamPort }) => {
+      // Write a dead PID descriptor and a live PID descriptor pointing at the real upstream port.
+      await writeFile(join(daemonDir, "hub_59999.json"), JSON.stringify({ pid: 999991, httpPort: 59999, csrfToken: "dead" }), "utf8");
+      await writeFile(join(daemonDir, `hub_${upstreamPort}.json`), JSON.stringify({ pid: process.pid, httpPort: upstreamPort, csrfToken: CSRF_TOKEN }), "utf8");
+
+      const ports = await readDaemonHubPorts(daemonDir, (pid) => pid === process.pid);
+      assert.deepEqual(ports, [upstreamPort]);
+
+      // Initial port is unreachable (closed), logPaths is empty, so bridge must recover via daemonDir.
+      const ready = await fetch(`${bridgeUrl}/readyz`, { headers: { authorization: `Bearer ${CONTROL_TOKEN}` } });
+      assert.equal(ready.status, 200);
+      assert.equal((await ready.json()).state, "ready");
+
+      const res = await fetch(`${bridgeUrl}${SERVICE_PREFIX}ListProjects`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${CONTROL_TOKEN}`, "content-type": "application/json" },
+        body: "{}",
+      });
+      assert.equal(res.status, 200);
+    }, { initialPort: 1, daemonDir, isPidAlive: (pid) => pid === process.pid });
+  } finally {
+    await rm(daemonDir, { recursive: true, force: true });
+  }
 });

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
 import Fastify from "fastify";
-import { discoverBridgeOrHub, LocalAntigravityBackend, preferDesktopAntigravity, registerAntigravityLocal, stripPlanExecuteAgent, stripPlanExecuteConfig, type AntigravityBackend } from "./antigravity-local.js";
+import { conversationHierarchy, discoverBridgeOrHub, LocalAntigravityBackend, parseChecklistMarkdown, parseDurationSeconds, preferDesktopAntigravity, projectStep, readDaemonHubDescriptors, registerAntigravityLocal, selectVerifiedHubEndpoints, stripPlanExecuteAgent, stripPlanExecuteConfig, type AntigravityBackend } from "./antigravity-local.js";
 import { mkdtemp, rm, realpath, stat, writeFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
 import { tmpdir } from "node:os";
@@ -1128,4 +1128,510 @@ test("extractDesktopQueuedSends projects queued desktop summary items and pendin
   assert.equal(projected[1]!.text, "桌面步骤排队");
   assert.equal(projected[1]!.stepIndex, 11);
   assert.equal(projected[1]!.source, "official-desktop");
+});
+
+test("summaries waitingCount excludes non-askQuestion permission prompts and deduplicates waiting steps", async () => {
+  const permissionOnlyId = "77777777-7777-4777-8777-777777777777";
+  const upstream = createServer(async (req, res) => {
+    const method = req.url?.split("/").pop();
+    if (method === "JetboxSubscribeToSummaries") {
+      res.writeHead(200, { "content-type": "application/connect+json" });
+      res.write(frame({
+        updates: {
+          [id]: {
+            summary: "有效问答会话",
+            status: "CASCADE_RUN_STATUS_IDLE",
+            stepCount: 3,
+            waitingSteps: [{ stepIndex: 2, step: rawSteps[2] }, { stepIndex: 2, step: rawSteps[2] }],
+          },
+          [permissionOnlyId]: {
+            summary: "旧 CLI 权限会话",
+            status: "CASCADE_RUN_STATUS_IDLE",
+            stepCount: 9,
+            waitingSteps: [{
+              stepIndex: 2,
+              step: {
+                type: "CORTEX_STEP_TYPE_GENERIC",
+                status: "CORTEX_STEP_STATUS_WAITING",
+                requestedInteraction: { permission: { resource: { action: "read_file", target: "AGENTS.md" } } },
+              },
+            }],
+          },
+        },
+      }));
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    if (method === "GetServerConfiguration") {
+      return res.end(JSON.stringify({ config: { standalone: true, antigravityHub: true, subclientType: "hub" } }));
+    }
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const port = (upstream.address() as { port: number }).port;
+  const backend = new LocalAntigravityBackend(async () => [{ port, token: "t", pid: 1 }]);
+  try {
+    const result = await backend.summaries();
+    const valid = result.conversations.find((c) => c.id === id);
+    const stalePermission = result.conversations.find((c) => c.id === permissionOnlyId);
+    assert.equal(valid?.waitingCount, 1);
+    assert.equal(stalePermission?.waitingCount, 0);
+  } finally {
+    backend.close();
+    upstream.close();
+  }
+});
+
+test("Antigravity queue supports prioritize to front and direct front-priority enqueue", async () => {
+  const calls: Array<{ method: string; payload: any }> = [];
+  let currentStatus = "CASCADE_RUN_STATUS_RUNNING";
+  let pushSummary: () => void = () => {};
+  const upstream = createServer(async (req, res) => {
+    const method = req.url?.split("/").pop();
+    if (method === "JetboxSubscribeToSummaries") {
+      res.writeHead(200, { "content-type": "application/connect+json" });
+      pushSummary = () => res.write(frame({
+        updates: {
+          [id]: {
+            summary: "插队测试会话",
+            status: currentStatus,
+            stepCount: 2,
+            waitingSteps: [],
+            trajectoryMetadata: { workspaceUris: ["file:///C:/Project/Allowed"] },
+          },
+        },
+      }));
+      pushSummary();
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    calls.push({ method: String(method), payload });
+    res.setHeader("content-type", "application/json");
+    if (method === "GetServerConfiguration") return res.end(JSON.stringify({ config: { standalone: true, antigravityHub: true, subclientType: "hub" } }));
+    if (method === "GetCascadeModelConfigData") return res.end(JSON.stringify({ clientModelConfigs: [{ label: "Default", modelOrAlias: { model: "MODEL_A" } }] }));
+    if (method === "GetCascadeTrajectorySteps") return res.end(JSON.stringify({ steps: rawSteps.slice(0, 2) }));
+    if (method === "SendUserCascadeMessage") {
+      currentStatus = "CASCADE_RUN_STATUS_RUNNING";
+      pushSummary();
+      return res.end("{}");
+    }
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const port = (upstream.address() as { port: number }).port;
+  const dir = await mkdtemp(join(tmpdir(), "ag-priority-"));
+  const db = new GatewayDatabase(dir);
+  const app = Fastify();
+  registerAntigravityLocal(app, new LocalAntigravityBackend(async () => [{ port, token: "t", pid: 1 }]), undefined, dir, undefined, db);
+  try {
+    const q1Id = "11111111-1111-4111-8111-111111111111";
+    const q2Id = "22222222-2222-4222-8222-222222222222";
+    const q3Id = "33333333-3333-4333-8333-333333333333";
+
+    await app.inject({ method: "POST", url: `/api/v1/antigravity/conversations/${id}/send`, payload: { commandId: q1Id, text: "第一条普通排队", queueWhenBusy: true } });
+    await new Promise((r) => setTimeout(r, 15));
+    await app.inject({ method: "POST", url: `/api/v1/antigravity/conversations/${id}/send`, payload: { commandId: q2Id, text: "第二条普通排队", queueWhenBusy: true } });
+    await new Promise((r) => setTimeout(r, 15));
+    // Direct front-priority enqueue jumps ahead of q1 & q2.
+    await app.inject({ method: "POST", url: `/api/v1/antigravity/conversations/${id}/send`, payload: { commandId: q3Id, text: "直接插队消息", queueWhenBusy: true, priority: "front" } });
+
+    const steps1 = (await app.inject({ method: "GET", url: `/api/v1/antigravity/conversations/${id}/steps?limit=10` })).json();
+    assert.deepEqual(steps1.data.queuedSends.map((q: any) => q.id), [q3Id, q1Id, q2Id]);
+
+    // Prioritize q2 to front -> jumps ahead of q3.
+    const prioRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/antigravity/conversations/${id}/queue/${q2Id}/prioritize`,
+      payload: { commandId: "44444444-4444-4444-8444-444444444444" },
+    });
+    assert.equal(prioRes.statusCode, 200);
+    assert.equal(prioRes.json().data.prioritized, true);
+
+    const steps2 = (await app.inject({ method: "GET", url: `/api/v1/antigravity/conversations/${id}/steps?limit=10` })).json();
+    assert.deepEqual(steps2.data.queuedSends.map((q: any) => q.id), [q2Id, q3Id, q1Id]);
+
+    // Once conversation becomes IDLE, q2 must be delivered first!
+    currentStatus = "CASCADE_RUN_STATUS_IDLE";
+    pushSummary();
+    let deliveredText: string | null = null;
+    for (let i = 0; i < 40; i++) {
+      const sent = calls.find((c) => c.method === "SendUserCascadeMessage");
+      if (sent) {
+        deliveredText = sent.payload.items[0].text;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(deliveredText, "第二条普通排队");
+  } finally {
+    await app.close();
+    db.close();
+    upstream.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("Antigravity supports direct mid-turn injection and injecting a queued item without stopping", async () => {
+  const calls: Array<{ method: string; payload: any }> = [];
+  const upstream = createServer(async (req, res) => {
+    const method = req.url?.split("/").pop();
+    if (method === "JetboxSubscribeToSummaries") {
+      res.writeHead(200, { "content-type": "application/connect+json" });
+      res.write(frame({
+        updates: {
+          [id]: {
+            summary: "运行中直接注入测试",
+            status: "CASCADE_RUN_STATUS_RUNNING",
+            stepCount: 4,
+            waitingSteps: [],
+            trajectoryMetadata: { workspaceUris: ["file:///C:/Project/Allowed"] },
+          },
+        },
+      }));
+      return;
+    }
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(Buffer.from(chunk));
+    const payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    calls.push({ method: String(method), payload });
+    res.setHeader("content-type", "application/json");
+    if (method === "GetServerConfiguration") return res.end(JSON.stringify({ config: { standalone: true, antigravityHub: true, subclientType: "hub" } }));
+    if (method === "GetCascadeModelConfigData") return res.end(JSON.stringify({ clientModelConfigs: [{ label: "Default", modelOrAlias: { model: "MODEL_A" } }] }));
+    if (method === "GetCascadeTrajectorySteps") return res.end(JSON.stringify({ steps: rawSteps.slice(0, 2) }));
+    if (method === "SendUserCascadeMessage") return res.end("{}");
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const port = (upstream.address() as { port: number }).port;
+  const dir = await mkdtemp(join(tmpdir(), "ag-inject-"));
+  const db = new GatewayDatabase(dir);
+  const app = Fastify();
+  registerAntigravityLocal(app, new LocalAntigravityBackend(async () => [{ port, token: "t", pid: 1 }]), undefined, dir, undefined, db);
+  try {
+    // 1. Direct send with delivery: "inject" delivers immediately while RUNNING without stopping.
+    const directRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/antigravity/conversations/${id}/send`,
+      payload: { commandId: "55555555-5555-4555-8555-555555555555", text: "不停止直接按这条做", delivery: "inject" },
+    });
+    assert.equal(directRes.statusCode, 200);
+    assert.equal(directRes.json().data.injected, true);
+    assert.equal(directRes.json().data.queued, false);
+    const directCall = calls.find((c) => c.method === "SendUserCascadeMessage");
+    assert.ok(directCall);
+    assert.equal(directCall.payload.deliveryStrategy, "MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION");
+    assert.equal(directCall.payload.items[0].text, "不停止直接按这条做");
+
+    // 2. Queue a message while RUNNING, then inject it via /queue/:id/inject.
+    const qId = "66666666-6666-4666-8666-666666666666";
+    const queuedRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/antigravity/conversations/${id}/send`,
+      payload: { commandId: qId, text: "先把这条直接送进去", queueWhenBusy: true },
+    });
+    assert.equal(queuedRes.statusCode, 200);
+    assert.equal(queuedRes.json().data.queued, true);
+
+    const injectRes = await app.inject({
+      method: "POST",
+      url: `/api/v1/antigravity/conversations/${id}/queue/${qId}/inject`,
+      payload: { commandId: "77777777-7777-4777-8777-777777777777" },
+    });
+    assert.equal(injectRes.statusCode, 200);
+    assert.equal(injectRes.json().data.injected, true);
+
+    const sends = calls.filter((c) => c.method === "SendUserCascadeMessage");
+    assert.equal(sends.length, 2);
+    assert.equal(sends[1]!.payload.deliveryStrategy, "MESSAGE_DELIVERY_STRATEGY_NEXT_INVOCATION");
+    assert.equal(sends[1]!.payload.items[0].text, "先把这条直接送进去");
+    assert.equal(calls.some((c) => c.method === "CancelCascadeInvocation"), false);
+
+    // Queue is now empty after injection.
+    const stepsAfter = (await app.inject({ method: "GET", url: `/api/v1/antigravity/conversations/${id}/steps?limit=10` })).json();
+    assert.equal(stepsAfter.data.queuedSends.length, 0);
+  } finally {
+    await app.close();
+    db.close();
+    upstream.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("readDaemonHubDescriptors and selectVerifiedHubEndpoints prefer trusted 2.39+ daemon hub files", async () => {
+  const daemonDir = await mkdtemp(join(tmpdir(), "ag-local-daemon-"));
+  try {
+    await writeFile(join(daemonDir, "hub_55001.json"), JSON.stringify({ pid: 1001, httpPort: 55001, csrfToken: "token-dead-pid-1234567890" }), "utf8");
+    await writeFile(join(daemonDir, "hub_55002.json"), JSON.stringify({ pid: 2002, httpPort: 55002, csrfToken: "token-live-pid-1234567890" }), "utf8");
+    await writeFile(join(daemonDir, "hub_55003.json"), "{not-valid-json", "utf8");
+    await writeFile(join(daemonDir, "ignored.json"), JSON.stringify({ pid: 2002, httpPort: 55004, csrfToken: "token-ignored-1234567890" }), "utf8");
+
+    const descriptors = await readDaemonHubDescriptors(daemonDir);
+    assert.equal(descriptors.length, 2);
+
+    const verified = selectVerifiedHubEndpoints(
+      new Set([2002, 3003]),
+      descriptors,
+      [
+        { pid: 2002, port: 55002, token: "duplicate-legacy-token-123456" },
+        { pid: 3003, port: 55005, token: "legacy-only-token-1234567890" },
+        { pid: 4004, port: 55006, token: "untrusted-pid-token-12345678" },
+      ],
+    );
+    assert.deepEqual(verified, [
+      { pid: 2002, port: 55002, token: "token-live-pid-1234567890" },
+      { pid: 3003, port: 55005, token: "legacy-only-token-1234567890" },
+    ]);
+  } finally {
+    await rm(daemonDir, { recursive: true, force: true });
+  }
+});
+
+test("LocalAntigravityBackend coalesces chunked initial summary frames as one baseline and excludes sidecar projects", async () => {
+  const chunk1: Record<string, any> = {};
+  for (let i = 0; i < 100; i++) {
+    const cid = `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`;
+    chunk1[cid] = { summary: `会话 ${i}`, status: "CASCADE_RUN_STATUS_IDLE", stepCount: 1, lastModifiedTime: "2026-12-09T01:00:00Z" };
+  }
+  const tailId = "11111111-1111-4111-8111-111111111111";
+  const chunk2: Record<string, any> = {
+    [tailId]: {
+      summary: "分片尾帧里的待回答会话",
+      status: "CASCADE_RUN_STATUS_IDLE",
+      stepCount: 5,
+      lastModifiedTime: "2026-12-08T19:00:00Z",
+      waitingSteps: [{
+        stepIndex: 4,
+        step: {
+          status: "CORTEX_STEP_STATUS_WAITING",
+          metadata: { sourceTrajectoryStepInfo: { trajectoryId, stepIndex: 4 } },
+          requestedInteraction: { askQuestion: { questions: [{ id: "q1", question: "是否继续？", options: [{ id: "yes", text: "继续" }] }] } },
+        },
+      }],
+    },
+  };
+
+  const upstream = createServer(async (req, res) => {
+    const method = req.url?.split("/").pop();
+    if (method === "JetboxSubscribeToSummaries") {
+      res.writeHead(200, { "content-type": "application/connect+json" });
+      res.write(frame({ updates: chunk1 }));
+      setTimeout(() => {
+        if (!res.writableEnded) res.write(frame({ updates: chunk2 }));
+      }, 15);
+      return;
+    }
+    res.setHeader("content-type", "application/json");
+    if (method === "GetServerConfiguration") return res.end(JSON.stringify({ config: { standalone: true, antigravityHub: true, subclientType: "hub" } }));
+    if (method === "ListProjects") return res.end(JSON.stringify({ projectIds: ["proj-local", "proj-sidecar"] }));
+    if (method === "ReadProjects") {
+      return res.end(JSON.stringify({
+        projects: [
+          { id: "proj-local", name: "CodexRelay", projectResources: { resources: [{ folderUri: "file:///g:/Codex/CodexRelay" }] } },
+          { id: "proj-sidecar", name: "swarm/swarm_board", sidecar: { sidecarId: "swarm/swarm_board" } },
+        ],
+      }));
+    }
+    if (method === "GetConversationMetadata") return res.end(JSON.stringify({ metadata: { projectId: "proj-local" } }));
+    res.end("{}");
+  });
+  await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const port = (upstream.address() as { port: number }).port;
+  const backend = new LocalAntigravityBackend(async () => [{ port, token: "test-token-1234567890", pid: 1 }]);
+  const events: Array<{ count: number; isBaseline: boolean; hasTailWaiting: boolean }> = [];
+  const unsub = backend.subscribeSummaryUpdates((items, isBaseline) => {
+    events.push({
+      count: items.length,
+      isBaseline,
+      hasTailWaiting: items.some((item) => item.id === tailId && item.waitingCount === 1),
+    });
+  });
+
+  try {
+    const summaries = await backend.summaries();
+    assert.equal(summaries.streamState, "ready");
+    assert.equal(summaries.conversations.length, 101);
+    assert.equal(summaries.conversations.some((c: any) => c.id === tailId), true);
+    assert.equal(events.length, 1);
+    assert.equal(events[0]?.isBaseline, true);
+    assert.equal(events[0]?.count, 101);
+    assert.equal(events[0]?.hasTailWaiting, true);
+
+    // Wait for async project refresh to finish and confirm sidecar virtual projects are filtered out.
+    let projectState = summaries.projectState;
+    let projects = summaries.projects;
+    for (let i = 0; i < 20 && projectState !== "ready"; i++) {
+      await new Promise((r) => setTimeout(r, 30));
+      const next = await backend.summaries();
+      projectState = next.projectState;
+      projects = next.projects;
+    }
+    assert.equal(projectState, "ready");
+    assert.deepEqual(projects, [{ id: "proj-local", name: "CodexRelay" }]);
+  } finally {
+    unsub();
+    backend.close();
+    upstream.close();
+  }
+});
+
+test("projectStep extracts Chinese focus, checklist, localized tool summaries, subagent links, and thinking duration", () => {
+  assert.equal(parseDurationSeconds("20.386715900s"), 20.4);
+  assert.equal(parseDurationSeconds("invalid"), null);
+
+  const checklist = parseChecklistMarkdown(
+    "- [x] 检查测试结构\n- [>] 升级前端过程轨\n- [ ] 同步运行文件\n- [-] 跳过旧项\n- [!] 失败边界\n",
+  );
+  assert.deepEqual(checklist, [
+    { title: "检查测试结构", status: "done" },
+    { title: "升级前端过程轨", status: "in_progress" },
+    { title: "同步运行文件", status: "pending" },
+    { title: "跳过旧项", status: "skipped" },
+    { title: "失败边界", status: "failed" },
+  ]);
+
+  const focusStep = projectStep({
+    type: "CORTEX_STEP_TYPE_GENERIC",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { toolCall: { name: "update_focus" } },
+    generic: { result: { stepRenderInfo: { title: "探测最新反重力中文步骤与思考字段", hidden: true } } },
+  }, 10);
+  assert.equal(focusStep.kind, "focus");
+  assert.equal(focusStep.focus, "探测最新反重力中文步骤与思考字段");
+  assert.equal(focusStep.label, "探测最新反重力中文步骤与思考字段");
+
+  const checklistStep = projectStep({
+    type: "CORTEX_STEP_TYPE_GENERIC",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { toolCall: { name: "update_steps" } },
+    generic: {
+      result: {
+        stepRenderInfo: {
+          title: "升级前端过程轨",
+          markdown: "- [x] 检查测试结构\n- [>] 升级前端过程轨\n- [ ] 同步运行文件\n",
+          hidden: true,
+        },
+      },
+    },
+  }, 11);
+  assert.equal(checklistStep.kind, "steps");
+  assert.equal(checklistStep.checklist.length, 3);
+  assert.equal(checklistStep.label, "升级前端过程轨（1/3）");
+
+  const cmdStep = projectStep({
+    type: "CORTEX_STEP_TYPE_GENERIC",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { toolCall: { name: "run_command" } },
+    generic: {
+      result: {
+        stepRenderInfo: { titlePrefix: "Ran", titleParts: [{ text: "备份并同步方寸网关与桥接插件运行文件" }] },
+      },
+    },
+  }, 12);
+  assert.equal(cmdStep.label, "运行 · 备份并同步方寸网关与桥接插件运行文件");
+
+  const readStep = projectStep({
+    type: "CORTEX_STEP_TYPE_GENERIC",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { toolCall: { name: "read_file" } },
+    generic: {
+      result: {
+        stepRenderInfo: {
+          titlePrefix: "Analyzed",
+          titleParts: [{ file: { uri: "file:///g:/Codex/CodexRelay/apps/web/src/ui/ProcessRail.tsx", startLine: 1, endLine: 45 } }],
+        },
+      },
+    },
+  }, 13);
+  assert.equal(readStep.label, "查看 · ProcessRail.tsx L1-45");
+
+  const editStep = projectStep({
+    type: "CORTEX_STEP_TYPE_GENERIC",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { toolCall: { name: "edit_file" } },
+    generic: {
+      result: {
+        stepRenderInfo: {
+          titlePrefix: "Edited",
+          titleParts: [
+            { file: { uri: "file:///g:/Codex/CodexRelay/AGENTS.md" } },
+            { fileDiff: { uri: "file:///g:/Codex/CodexRelay/AGENTS.md", diffStats: { additions: 3, deletions: 1 } } },
+          ],
+        },
+      },
+    },
+  }, 14);
+  assert.equal(editStep.label, "修改 · AGENTS.md (+3/-1)");
+
+  const subId = "bd24bdc1-6641-4c61-8427-98e782247536";
+  const agentStep = projectStep({
+    type: "CORTEX_STEP_TYPE_GENERIC",
+    status: "CORTEX_STEP_STATUS_DONE",
+    metadata: { toolCall: { name: "invoke_subagent" } },
+    generic: {
+      result: {
+        stepRenderInfo: {
+          titlePrefix: "Started",
+          titleParts: [{ agent: { conversationId: subId, title: "代码审查子代理" } }],
+        },
+      },
+    },
+  }, 15);
+  assert.equal(agentStep.label, "启动子代理 · 代码审查子代理");
+  assert.equal(agentStep.subagentId, subId);
+
+  const thinkingStep = projectStep({
+    type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+    status: "CORTEX_STEP_STATUS_DONE",
+    plannerResponse: { thinking: "Checking step rendering fields.", thinkingDuration: "12.6s" },
+  }, 16);
+  assert.equal(thinkingStep.thinkingDurationSec, 12.6);
+});
+
+test("conversationHierarchy classifies hidden/non-interactive run_workflow children as subagents without hiding agentapi sessions", () => {
+  const parentCid = "899f94b4-6894-4463-afb7-a4b343e78d32";
+  const workflowChild = "00eada6a-45b9-4198-9da6-6d3a55853412";
+  const agentApiMain = "809221b9-1d77-45ec-b6ff-675bb6f6759d";
+
+  // 1. run_workflow child: no parentConversationId, but hideFromConversationList + NON_INTERACTIVE
+  assert.deepEqual(
+    conversationHierarchy(workflowChild, {
+      trajectoryMetadata: {
+        rootConversationId: parentCid,
+        interactionMode: "INTERACTION_MODE_NON_INTERACTIVE",
+        sourceMetadata: {
+          hideFromConversationList: true,
+          tool: { conversationId: parentCid, toolCall: { name: "run_workflow" }, title: "批量工作流子代理" },
+        },
+      },
+    }),
+    { parentId: parentCid, isSubagent: true },
+  );
+
+  // 2. Normal agentapi new-conversation top-level session: must stay visible main conversation!
+  assert.deepEqual(
+    conversationHierarchy(agentApiMain, {
+      trajectoryMetadata: {
+        rootConversationId: agentApiMain,
+        interactionMode: "INTERACTION_MODE_INTERACTIVE",
+        sourceMetadata: {
+          tool: { conversationId: parentCid, toolCall: { name: "run_command" } },
+        },
+      },
+    }),
+    { parentId: null, isSubagent: false },
+  );
+
+  // 3. Regular interactive subagent with parentConversationId
+  assert.deepEqual(
+    conversationHierarchy(workflowChild, {
+      trajectoryMetadata: {
+        parentConversationId: parentCid,
+        rootConversationId: parentCid,
+        nestingDepth: 1,
+      },
+    }),
+    { parentId: parentCid, isSubagent: true },
+  );
 });

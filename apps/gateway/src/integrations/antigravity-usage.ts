@@ -1,6 +1,11 @@
 type Obj = Record<string, any>;
 const obj = (v: unknown): v is Obj => !!v && typeof v === "object" && !Array.isArray(v);
 const count = (v: unknown): number | null => (typeof v === "number" || typeof v === "string" && /^\d+$/.test(v)) && Number.isSafeInteger(Number(v)) && Number(v) >= 0 ? Number(v) : null;
+const validResetAt = (v: unknown): string | null => {
+  if (typeof v !== "string") return null;
+  const parsed = Date.parse(v);
+  return Number.isFinite(parsed) && parsed > 0 ? v : null;
+};
 
 /** Use the canonical generator record once, never its duplicate step/retry copies. */
 export function projectTrajectoryUsage(response: Obj) {
@@ -37,7 +42,7 @@ export function projectQuotaGroups(response: Obj) {
       window: typeof bucket.window === "string" ? bucket.window.trim().toLowerCase() : "",
       label: typeof bucket.displayName === "string" ? bucket.displayName : "额度",
       remainingFraction: typeof bucket.remainingFraction === "number" && Number.isFinite(bucket.remainingFraction) && bucket.remainingFraction >= 0 && bucket.remainingFraction <= 1 ? bucket.remainingFraction : null,
-      resetAt: typeof bucket.resetTime === "string" && Number.isFinite(Date.parse(bucket.resetTime)) ? bucket.resetTime : null,
+      resetAt: validResetAt(bucket.resetTime),
       disabled: bucket.disabled === true,
     })).sort((a: {window:string}, b: {window:string}) => ((a.window === "5h" ? 0 : a.window === "weekly" ? 1 : 2) - (b.window === "5h" ? 0 : b.window === "weekly" ? 1 : 2))),
   }));
@@ -48,6 +53,6 @@ export function projectLegacyModelQuotas(response: Obj) {
  return (Array.isArray(response.clientModelConfigs) ? response.clientModelConfigs : []).filter(obj).flatMap((model:Obj)=>{
   if(typeof model.modelId !== "string" || typeof model.label !== "string")return [];
   const value=model.quotaInfo?.remainingFraction,reset=model.quotaInfo?.resetTime;
-  return [{id:model.modelId,label:model.label,remainingFraction:typeof value === "number" && Number.isFinite(value) && value>=0 && value<=1 ? value : null,resetAt:typeof reset === "string" && Number.isFinite(Date.parse(reset)) ? reset : null}];
+  return [{id:model.modelId,label:model.label,remainingFraction:typeof value === "number" && Number.isFinite(value) && value>=0 && value<=1 ? value : null,resetAt:validResetAt(reset)}];
  });
 }

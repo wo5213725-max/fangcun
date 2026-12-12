@@ -205,6 +205,22 @@ export class AuthService {
     }
   }
 
+  refreshDeviceCsrf(request: FastifyRequest): { csrfToken: string } {
+    const fetchSite = request.headers["sec-fetch-site"];
+    if (typeof fetchSite === "string" && fetchSite !== "same-origin" && fetchSite !== "none") {
+      throw httpError(403, "CSRF_DENIED", "Cross-site CSRF token refresh is forbidden");
+    }
+    const context = this.context(request);
+    if (context.kind !== "device") {
+      throw httpError(401, "AUTH_REQUIRED", "A paired device session is required");
+    }
+    const csrfToken = randomBytes(32).toString("base64url");
+    if (!this.#database.rotateDeviceCsrf(context.device.id, this.#hmac(csrfToken))) {
+      throw httpError(401, "AUTH_REQUIRED", "Device session is no longer active");
+    }
+    return { csrfToken };
+  }
+
   authenticateWebSocket(
     authorization: string | undefined,
     cookieHeader: string | undefined,

@@ -131,6 +131,8 @@ export default function DshPage({ demo = false }: { demo?: boolean }) {
   const [createWorkspaceId, setCreateWorkspaceId] = useState("");
   const [createBusy, setCreateBusy] = useState(false);
   const [createError, setCreateError] = useState("");
+  const [launchingDsh, setLaunchingDsh] = useState(false);
+  const [launchDshError, setLaunchDshError] = useState("");
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -353,8 +355,33 @@ export default function DshPage({ demo = false }: { demo?: boolean }) {
 
       {!demo && !statusQuery.isPending && !dshAvailable && (
         <div className="m2-banner is-warn" role="status">
-          <span>请保持电脑上的 DSH Desktop 开启，恢复后会自动同步。</span>
-          <button type="button" onClick={() => void refreshAll()}>重新检查</button>
+          <span>
+            {launchDshError || "电脑上的 DSH Desktop 未运行，可远程按需启动，恢复后会自动同步。"}
+          </span>
+          <span className="m2-banner-actions">
+            <button
+              type="button"
+              className="is-primary"
+              disabled={launchingDsh}
+              onClick={() => {
+                setLaunchingDsh(true);
+                setLaunchDshError("");
+                void gatewayApi
+                  .startHostApp("dsh")
+                  .then(() => {
+                    void refreshAll();
+                    setTimeout(() => void refreshAll(), 2_500);
+                  })
+                  .catch((error: unknown) => {
+                    setLaunchDshError(error instanceof Error ? error.message : "启动 DSH Desktop 失败");
+                  })
+                  .finally(() => setLaunchingDsh(false));
+              }}
+            >
+              {launchingDsh ? "正在启动…" : "启动 DSH"}
+            </button>
+            <button type="button" onClick={() => void refreshAll()}>重新检查</button>
+          </span>
         </div>
       )}
 

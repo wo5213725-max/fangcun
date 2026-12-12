@@ -34,3 +34,19 @@ test('legacy clients retain real per-model quota data independently of new share
  const legacy=projectLegacyModelQuotas({clientModelConfigs:[{modelId:'gemini-x',label:'Gemini',quotaInfo:{remainingFraction:0,resetTime:'2026-11-17T03:00:00Z'}}]});
  assert.equal(legacy[0]?.remainingFraction,0);assert.equal(legacy[0]?.id,'gemini-x');assert.deepEqual(projectLegacyModelQuotas({response:{groups:[]}}),[]);
 });
+
+test('epoch-zero reset times (1970-01-01T00:00:00Z) are normalized to null', () => {
+ const groups = projectQuotaGroups({
+  response: {
+   groups: [{
+    displayName: 'Claude and GPT models',
+    buckets: [{ bucketId: '3p-5h', window: '5h', remainingFraction: 1, resetTime: '1970-01-01T00:00:00Z' }],
+   }],
+  },
+ });
+ assert.equal(groups[0]?.buckets[0]?.resetAt, null);
+ const legacy = projectLegacyModelQuotas({
+  clientModelConfigs: [{ modelId: 'claude-sonnet-5-5-high', label: 'Claude Sonnet 5.5 (High)', quotaInfo: { remainingFraction: 1, resetTime: '1970-01-01T00:00:00Z' } }],
+ });
+ assert.equal(legacy[0]?.resetAt, null);
+});

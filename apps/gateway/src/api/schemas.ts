@@ -39,6 +39,7 @@ export const startTurnSchema = baseCommandSchema.extend({
   effort: z.string().min(1).max(50).optional(),
   personality: z.enum(["none", "friendly", "pragmatic"]).optional(),
   serviceTierForTurn: z.string().min(1).max(100).optional(),
+  priority: z.enum(["normal", "front"]).optional(),
 }).strict();
 
 export const steerTurnSchema = baseCommandSchema.extend({

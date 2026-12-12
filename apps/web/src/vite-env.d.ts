@@ -11,6 +11,13 @@ interface Window {
   };
   FangcunAndroidNotifications?: {
     notifyTaskEvent(event: "turn_completed" | "user_input_requested" | "task_failed", threadId: string, turnId: string): void;
+    getMonitorStatus?(): string;
+    requestNotificationPermission?(): void;
+    openNotificationSettings?(): void;
+    requestIgnoreBatteryOptimizations?(): void;
+    openAppDetailsSettings?(): void;
+    showLocalTestNotification?(): boolean;
+    reconnectMonitor?(): void;
   };
   FangcunAndroidGateways?: {
     configureGateways(lanUrl: string | null, publicUrl: string | null): void;

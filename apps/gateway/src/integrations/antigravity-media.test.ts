@@ -255,3 +255,69 @@ test("sidecar html-preview and excel-viewer links rewrite to protected routes an
     assert.match(rendered, /memStore=/u);
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+test("extracts inline-media show_media MCP tool steps into inlineMedia with titles, captions, and stream URLs", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ag-show-media-"));
+  try {
+    const dir = join(directory, "中文目录");
+    await mkdir(dir, { recursive: true });
+    const clip = join(dir, "01_雪崩.mp4");
+    const track = join(dir, "02_配乐.mp3");
+    const missingClip = join(dir, "03_missing.mp4");
+    await writeFile(clip, Buffer.from("00000018ftypmp4200000000mp42isom"));
+    await writeFile(track, Buffer.from("ID3dummy"));
+
+    const raw = [
+      {
+        type: "CORTEX_STEP_TYPE_MCP_TOOL",
+        status: "CORTEX_STEP_STATUS_DONE",
+        mcpTool: {
+          serverName: "inline-media_player",
+          toolCall: {
+            id: "call_1",
+            name: "show_media",
+            argumentsJson: JSON.stringify({
+              title: "第三幕 480P 样片",
+              items: [
+                { path: clip, title: "01｜雪崩扑帐 6s", caption: "寒月雪崩吞没孤帐", kind: "video" },
+                { path: track, title: "02｜主题配乐", caption: "测试音频", kind: "audio" },
+                { path: missingClip, title: "03｜缺失样本", kind: "video" },
+              ],
+            }),
+          },
+        },
+      },
+      {
+        type: "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+        status: "CORTEX_STEP_STATUS_DONE",
+        plannerResponse: {},
+      },
+    ];
+    const view: Array<Record<string, any>> = [
+      { index: 10, messages: [] },
+      { index: 11, messages: [{ role: "assistant", text: `![误写图片语法的视频](<${uri(clip)}>)` }] },
+    ];
+    const store = new ThreadMediaStore();
+    await projectAntigravityMedia(store, id, {}, raw, view);
+
+    const inlineMedia = view[0]!.inlineMedia;
+    assert.ok(inlineMedia);
+    assert.equal(inlineMedia.title, "第三幕 480P 样片");
+    assert.equal(inlineMedia.items.length, 3);
+    assert.equal(inlineMedia.items[0].kind, "video");
+    assert.equal(inlineMedia.items[0].title, "01｜雪崩扑帐 6s");
+    assert.equal(inlineMedia.items[0].caption, "寒月雪崩吞没孤帐");
+    assert.match(inlineMedia.items[0].streamUrl, /disposition=inline$/u);
+    assert.match(inlineMedia.items[0].downloadUrl, /disposition=attachment$/u);
+    assert.equal(inlineMedia.items[0].missing, undefined);
+    assert.equal(inlineMedia.items[1].kind, "audio");
+    assert.equal(inlineMedia.items[2].missing, true);
+
+    const record = await store.get(`ag-${id}`, inlineMedia.items[0].id);
+    assert.equal(record.mimeType, "video/mp4");
+
+    // Markdown image syntax pointing to an mp4 must remain kind "file", never "image".
+    assert.equal(view[1]!.attachments[0].kind, "file");
+    assert.equal(view[1]!.attachments[0].mimeType, "video/mp4");
+  } finally { await rm(directory, { recursive: true, force: true }); }
+});

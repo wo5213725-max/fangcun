@@ -153,6 +153,23 @@ export interface GatewayEvent {
   resyncRequired: boolean;
 }
 
+export type HostAppId = "antigravity" | "dsh" | "codex" | "windows-mcp";
+export type HostAppState = "running" | "starting" | "stopped";
+
+export interface HostAppStatus {
+  id: HostAppId;
+  name: string;
+  description: string;
+  configured: boolean;
+  running: boolean;
+  state: HostAppState;
+  canStart: boolean;
+  canStop: boolean;
+  managed: boolean;
+  startedAt: string | null;
+  detail: string | null;
+}
+
 export type PendingResolution =
   | { commandId: string; kind: "command" | "file"; decision: "accept" | "decline" | "cancel" }
   | { commandId: string; kind: "permissions"; decision: "decline" }

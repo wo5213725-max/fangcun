@@ -208,3 +208,53 @@ const mobileBridge = safeMode ? void 0 : new LanMobileBridge({
     /Unpatched DSH port 43127/,
   );
 });
+
+test('v0.15+ desktopMobilePort-only + product() + remoteMuxUntil layout patches cleanly', () => {
+  const upstream015 = `
+function desktopMobilePort(packaged, env = process.env) {
+  if (packaged) return 43127;
+}
+class LanMobileBridge {
+  constructor(options) {
+    this.options = options;
+    this.now = options.now ?? Date.now;
+  }
+  authorized(request, remoteAddress, connectionMode) {
+    const token = this.mobileToken(request);
+  }
+  async stop() {
+    const detach = this.detachProduct;
+  }
+  syncConnected() {
+    if (connected || this.now() < this.remoteMuxUntil) this.startMuxMonitor();
+    else this.muxAbort?.abort();
+  }
+  startMuxMonitor() {
+        this.muxAbort = void 0;
+        this.muxTask = void 0;
+      }
+    });
+  }
+  listWorkspaces() {
+      const snapshot = this.workspaceSnapshot;
+      if (snapshot === void 0) return { ok: false, error: "Harness workspaces are not loaded yet." };
+  }
+  open(socket) {
+        this.eventClientId = void 0;
+        socket.send(JSON.stringify({}));
+  }
+}
+const mobileBridge = safeMode ? void 0 : new LanMobileBridge({
+    // Constructed before startDesktopProduct.
+    product: () => readDesktopProductMobileExtension(),
+    harnessUrl: () => loopbackHarnessOrigin(hostUrl()),
+});
+`;
+  const patched = patchDshConnector(upstream015);
+  assert.match(patched, /if \(packaged\) return 43130;/);
+  assert.equal(patched.includes('43127'), false);
+  assert.match(patched, /fangcunStop\(this\);/);
+  assert.match(patched, /connected \|\| this\.now\(\) < this\.remoteMuxUntil \|\| fangcunActive\(this\)/);
+  assert.match(patched, /relayTokenPath: join\(app\.getPath\("userData"\), "desktop-service", "fangcun-token\.txt"\)/);
+  assert.equal(patchDshConnector(patched), patched);
+});

@@ -27,7 +27,7 @@ import { commandId, gatewayApi, GatewayApiError, READ_REQUEST_TIMEOUT_MS, reques
 import { copyText } from "./lib/clipboard";
 import { filePreviewHref } from "./lib/file-preview";
 import { normalizeAntigravityMarkdown } from "./lib/antigravity-markdown";
-import { groupAntigravityProcess, processPreview } from "./lib/antigravity-process";
+import { cleanPreviewLine, formatThinkingDuration, groupAntigravityProcess, processPreview, summarizeProcessGroup, type ChecklistItem } from "./lib/antigravity-process";
 import { latestAntigravityTurn } from "./lib/antigravity-reply";
 import { conversationProject, conversationWorkspaces, groupAntigravityProjects, recentConversations } from "./lib/antigravity-list";
 import { captureTimelinePosition, maintainTimelinePosition, readTimelinePosition, restoreTimelinePosition, writeTimelinePosition, type TimelinePosition } from "./lib/timeline-position";
@@ -40,6 +40,7 @@ import { ProcessRail } from "./ui/ProcessRail";
 import { SegBar } from "./ui/SegBar";
 import { StatusCapsule } from "./ui/StatusCapsule";
 import { AudioMessageCard, VoiceHoldButton, VoiceModeToggle } from "./ui/VoiceHoldBar";
+import { InlineMediaCard, attachmentToInlineMedia, isVideoAttachment, type InlineMediaGroup } from "./ui/InlineMediaCard";
 import { isAudioAttachment, type VoiceCaptureResult } from "./lib/voice-recorder";
 
 type Conversation = {
@@ -57,8 +58,8 @@ type Conversation = {
 type Message = { role: "user" | "assistant" | "tool" | "reasoning"; text: string };
 type Question = { question: string; options?: { id: string; text: string }[]; isMultiSelect?: boolean; selectionOnly?: boolean };
 type Pending = { kind: string; index: number; trajectoryId: string | null; questions: Question[] };
-type Attachment = { url: string; displayName: string; kind: "image" | "file"; mimeType?: string; previewUrl?: string };
-type Step = { index: number; type: string; status: string; messages?: Message[]; label?: string; detail?: string; pending?: Pending; attachments?: Attachment[] };
+type Attachment = { id?: string; url: string; displayName: string; kind: "image" | "file"; mimeType?: string; sizeBytes?: number; previewUrl?: string };
+type Step = { index: number; type: string; status: string; kind?: "focus" | "steps" | "tool"; focus?: string; checklist?: ChecklistItem[]; subagentId?: string; thinkingDurationSec?: number; messages?: Message[]; label?: string; detail?: string; pending?: Pending; attachments?: Attachment[]; inlineMedia?: InlineMediaGroup };
 type Configuration = { modelId?: string; modelLabel?: string; workspaces?: string[]; mode?: string; modelSelectionAvailable?: boolean };
 type QueuedSend = { id: string; text: string; modelId: string | null; attachments: Array<{ artifactId: string; kind: "image" | "file"; name: string }>; status: "queued" | "delivering" | "unknown"; errorMessage?: string | null; createdAt: string; source?: "relay" | "official-desktop"; readOnly?: boolean };
 type StepPage = { id: string; status: string; totalSteps: number; steps: Step[]; pending?: Pending[]; nextBefore: number | null; sendAvailable?: boolean; queueAvailable?: boolean; sendUnavailableReason?: string; createAvailable?: boolean; createUnavailableReason?: string; configuration?: Configuration; operationError?: string; stopAvailable?: boolean; uncommittedFrom?: number | null; queuedSends?: QueuedSend[] };
@@ -155,6 +156,8 @@ export default function AntigravityPage({ demo = false }: { demo?: boolean }) {
   const [createProject, setCreateProject] = useState<string | null>(null);
   const [mode, setMode] = useSaved<"recent" | "projects" | "running" | "waiting">("list-mode", "recent");
   const [expanded, setExpanded] = useSaved<Record<string, boolean>>("project-folders", {});
+  const [launchingAg, setLaunchingAg] = useState(false);
+  const [launchAgError, setLaunchAgError] = useState("");
 
   useEffect(() => {
     const params = new URLSearchParams(location.search);
@@ -477,16 +480,67 @@ export default function AntigravityPage({ demo = false }: { demo?: boolean }) {
       )}
       {!demo && summaries.isError && (
         <div className="m2-banner is-error" role="alert">
-          <span>{errorText(summaries.error)}</span>
-          <button type="button" onClick={() => void summaries.refetch({ cancelRefetch: false })}>重试</button>
+          <span>{launchAgError || errorText(summaries.error)}</span>
+          <span className="m2-banner-actions">
+            <button
+              type="button"
+              className="is-primary"
+              disabled={launchingAg}
+              onClick={() => {
+                setLaunchingAg(true);
+                setLaunchAgError("");
+                void gatewayApi
+                  .startHostApp("antigravity")
+                  .then(() => {
+                    void summaries.refetch({ cancelRefetch: false });
+                    setTimeout(() => void summaries.refetch({ cancelRefetch: false }), 3_000);
+                  })
+                  .catch((error: unknown) => {
+                    setLaunchAgError(error instanceof Error ? error.message : "启动反重力失败");
+                  })
+                  .finally(() => setLaunchingAg(false));
+              }}
+            >
+              {launchingAg ? "正在启动…" : "启动反重力"}
+            </button>
+            <button type="button" onClick={() => void summaries.refetch({ cancelRefetch: false })}>重试</button>
+          </span>
         </div>
       )}
       {!demo && summaries.data?.streamState !== "ready" && summaries.data && (
-        <p className="m2-banner is-warn" role="status">
-          {summaries.data.streamState === "reconnecting"
-            ? "连接已中断，请在电脑上打开反重力。正在重新连接…"
-            : "正在同步会话列表…"}
-        </p>
+        <div className="m2-banner is-warn" role="status">
+          <span>
+            {launchAgError ||
+              (summaries.data.streamState === "reconnecting"
+                ? "连接已中断，可远程启动电脑上的反重力，恢复后会自动重连。"
+                : "正在同步会话列表…")}
+          </span>
+          {summaries.data.streamState === "reconnecting" && (
+            <span className="m2-banner-actions">
+              <button
+                type="button"
+                className="is-primary"
+                disabled={launchingAg}
+                onClick={() => {
+                  setLaunchingAg(true);
+                  setLaunchAgError("");
+                  void gatewayApi
+                    .startHostApp("antigravity")
+                    .then(() => {
+                      void summaries.refetch({ cancelRefetch: false });
+                      setTimeout(() => void summaries.refetch({ cancelRefetch: false }), 3_000);
+                    })
+                    .catch((error: unknown) => {
+                      setLaunchAgError(error instanceof Error ? error.message : "启动反重力失败");
+                    })
+                    .finally(() => setLaunchingAg(false));
+                }}
+              >
+                {launchingAg ? "正在启动…" : "启动反重力"}
+              </button>
+            </span>
+          )}
+        </div>
       )}
       {!demo && mode === "projects" && summaries.data?.projectState === "loading" && (
         <p className="m2-banner" role="status">正在同步反重力项目归属…</p>
@@ -830,6 +884,9 @@ function ConversationView({
 
   const [busy, setBusy] = useState<"send" | "stop" | null>(null);
   const [cancellingQueueId, setCancellingQueueId] = useState<string | null>(null);
+  const [prioritizingQueueId, setPrioritizingQueueId] = useState<string | null>(null);
+  const [injectingQueueId, setInjectingQueueId] = useState<string | null>(null);
+  const [injectOnSend, setInjectOnSend] = useState(false);
   const [actionError, setActionError] = useState("");
   const [voiceMode, setVoiceMode] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState("");
@@ -1061,7 +1118,7 @@ function ConversationView({
   }
 
   async function cancelQueued(queueId: string) {
-    if (cancellingQueueId !== null) return;
+    if (cancellingQueueId !== null || prioritizingQueueId !== null || injectingQueueId !== null) return;
     setCancellingQueueId(queueId);
     setActionError("");
     try {
@@ -1074,6 +1131,42 @@ function ConversationView({
       setActionError(errorText(error));
     } finally {
       setCancellingQueueId(null);
+    }
+  }
+
+  async function prioritizeQueued(queueId: string) {
+    if (prioritizingQueueId !== null || cancellingQueueId !== null || injectingQueueId !== null) return;
+    setPrioritizingQueueId(queueId);
+    setActionError("");
+    try {
+      await request(`${path}/queue/${encodeURIComponent(queueId)}/prioritize`, {
+        method: "POST",
+        body: JSON.stringify({ commandId: commandId() }),
+      });
+      await detail.refetch({ cancelRefetch: false });
+    } catch (error) {
+      setActionError(errorText(error));
+    } finally {
+      setPrioritizingQueueId(null);
+    }
+  }
+
+  async function injectQueued(queueId: string) {
+    if (injectingQueueId !== null || prioritizingQueueId !== null || cancellingQueueId !== null) return;
+    setInjectingQueueId(queueId);
+    setActionError("");
+    try {
+      await request(`${path}/queue/${encodeURIComponent(queueId)}/inject`, {
+        method: "POST",
+        body: JSON.stringify({ commandId: commandId() }),
+      });
+      pinned.current = true;
+      await detail.refetch({ cancelRefetch: false });
+      void queryClient.invalidateQueries({ queryKey: ["antigravity-local"] });
+    } catch (error) {
+      setActionError(errorText(error));
+    } finally {
+      setInjectingQueueId(null);
     }
   }
 
@@ -1096,18 +1189,21 @@ function ConversationView({
         uploaded.push({ artifactId: artifact.id, kind: item.file.type.startsWith("image/") ? "image" : "file" });
       }
       uploading = false;
-      const response = await request<{ accepted?: boolean; queued?: boolean; queueId?: string }>(`${path}/send`, {
+      const useInject = running && injectOnSend;
+      const response = await request<{ accepted?: boolean; queued?: boolean; injected?: boolean; queueId?: string }>(`${path}/send`, {
         method: "POST",
         body: JSON.stringify({
           commandId: commandId(),
           text: extraText,
           queueWhenBusy: true,
+          ...(useInject ? { delivery: "inject" } : {}),
           ...(sendModelId ? { modelId: sendModelId } : {}),
           attachments: uploaded,
         }),
       });
       setText("");
       setFiles([]);
+      setInjectOnSend(false);
       const sec = Math.max(1, Math.round(captured.durationMs / 1000));
       if (response?.queued !== true) {
         setOptimistic({
@@ -1152,7 +1248,8 @@ function ConversationView({
         }
         uploading = false;
       }
-      const response = await request<{ accepted?: boolean; queued?: boolean; queueId?: string }>(`${path}/${kind}`, {
+      const useInject = kind === "send" && running && injectOnSend;
+      const response = await request<{ accepted?: boolean; queued?: boolean; injected?: boolean; queueId?: string }>(`${path}/${kind}`, {
         method: "POST",
         body: JSON.stringify({
           commandId: commandId(),
@@ -1160,6 +1257,7 @@ function ConversationView({
             ? {
                 text: sentText,
                 queueWhenBusy: true,
+                ...(useInject ? { delivery: "inject" } : {}),
                 ...(sendModelId ? { modelId: sendModelId } : {}),
                 ...(uploaded.length > 0 ? { attachments: uploaded } : {}),
               }
@@ -1169,6 +1267,7 @@ function ConversationView({
       if (kind === "send") {
         setText("");
         setFiles([]);
+        setInjectOnSend(false);
         if (response?.queued !== true) {
           setOptimistic({ text: sentText, fileNames: pendingFiles.map((item) => item.file.name), from: snapshot?.totalSteps ?? 0, at: Date.now() });
         }
@@ -1353,49 +1452,81 @@ function ConversationView({
           </p>
         )}
 
-        {queuedSends.length > 0 && (
-          <div className="ag-queued-list" aria-label="排队待发送消息">
-            {queuedSends.map((queued, index) => {
-              const officialDesktop = queued.source === "official-desktop";
-              const unconfirmed = queued.status === "unknown";
-              const delivering = queued.status === "delivering";
-              const modelLabel = queued.modelId
-                ? (sendModels.data?.models.find((m) => m.id === queued.modelId)?.label ?? queued.modelId)
-                : null;
-              return (
-                <article className={`m2-queued ${officialDesktop ? "is-official" : ""}`} key={queued.id} role="status">
-                  <span className="m2-queued-ic" aria-hidden="true"><Clock3 size={16} /></span>
-                  <div>
-                    <strong>
-                      {unconfirmed
-                        ? "排队消息状态待确认"
-                        : officialDesktop
-                          ? `电脑端反重力排队 · 第 ${index + 1} 条`
-                          : delivering
-                            ? "正在发出排队消息…"
-                            : `等待当前回复结束 · 第 ${index + 1} 条`}
-                    </strong>
-                    <p>{queued.text || `仅发送 ${queued.attachments.length} 个附件：${queued.attachments.map((a) => a.name).join("、")}`}</p>
-                    <div className="m2-queued-foot">
-                      <span>
+        {queuedSends.length > 0 && (() => {
+          const firstManageableQueuedId = queuedSends.find((q) => !q.readOnly && q.status === "queued")?.id ?? null;
+          return (
+            <div className="ag-queued-list" aria-label="排队待发送消息">
+              {queuedSends.map((queued, index) => {
+                const officialDesktop = queued.source === "official-desktop";
+                const unconfirmed = queued.status === "unknown";
+                const delivering = queued.status === "delivering";
+                const canPrioritize = !queued.readOnly
+                  && queued.status === "queued"
+                  && firstManageableQueuedId !== null
+                  && queued.id !== firstManageableQueuedId;
+                const modelLabel = queued.modelId
+                  ? (sendModels.data?.models.find((m) => m.id === queued.modelId)?.label ?? queued.modelId)
+                  : null;
+                return (
+                  <article className={`m2-queued ${officialDesktop ? "is-official" : ""}`} key={queued.id} role="status">
+                    <span className="m2-queued-ic" aria-hidden="true"><Clock3 size={16} /></span>
+                    <div>
+                      <strong>
                         {unconfirmed
-                          ? queued.errorMessage || "未能确认是否已送达，请先核对会话，避免重复发送。"
+                          ? "排队消息状态待确认"
                           : officialDesktop
-                            ? "由电脑端反重力管理 · 同步显示（只读）"
-                            : `本轮空闲后自动按顺序发送${queued.attachments.length > 0 ? ` · ${queued.attachments.length} 个附件` : ""}${modelLabel ? ` · ${modelLabel}` : ""}`}
-                      </span>
-                      {!delivering && !queued.readOnly && (
-                        <button type="button" disabled={cancellingQueueId === queued.id} onClick={() => void cancelQueued(queued.id)}>
-                          {cancellingQueueId === queued.id ? "正在处理" : unconfirmed ? "移除此提示" : "取消排队"}
-                        </button>
-                      )}
+                            ? `电脑端反重力排队 · 第 ${index + 1} 条`
+                            : delivering
+                              ? "正在发出排队消息…"
+                              : `等待当前回复结束 · 第 ${index + 1} 条`}
+                      </strong>
+                      <p>{queued.text || `仅发送 ${queued.attachments.length} 个附件：${queued.attachments.map((a) => a.name).join("、")}`}</p>
+                      <div className="m2-queued-foot">
+                        <span>
+                          {unconfirmed
+                            ? queued.errorMessage || "未能确认是否已送达，请先核对会话，避免重复发送。"
+                            : officialDesktop
+                              ? "由电脑端反重力管理 · 同步显示（只读）"
+                              : `本轮空闲后自动按顺序发送${queued.attachments.length > 0 ? ` · ${queued.attachments.length} 个附件` : ""}${modelLabel ? ` · ${modelLabel}` : ""}`}
+                        </span>
+                        {!delivering && !queued.readOnly && (
+                          <span className="m2-queued-actions">
+                            {queued.status === "queued" && (
+                              <button
+                                type="button"
+                                className="is-primary"
+                                disabled={injectingQueueId !== null || prioritizingQueueId !== null || cancellingQueueId !== null}
+                                onClick={() => void injectQueued(queued.id)}
+                              >
+                                {injectingQueueId === queued.id ? "发送中" : "直接发给会话"}
+                              </button>
+                            )}
+                            {canPrioritize && (
+                              <button
+                                type="button"
+                                disabled={prioritizingQueueId !== null || cancellingQueueId !== null || injectingQueueId !== null}
+                                onClick={() => void prioritizeQueued(queued.id)}
+                              >
+                                {prioritizingQueueId === queued.id ? "置顶中" : "置顶"}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={cancellingQueueId !== null || prioritizingQueueId !== null || injectingQueueId !== null}
+                              onClick={() => void cancelQueued(queued.id)}
+                            >
+                              {cancellingQueueId === queued.id ? "正在处理" : unconfirmed ? "移除此提示" : "取消排队"}
+                            </button>
+                          </span>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
+                  </article>
+                );
+              })}
+            </div>
+          );
+        })()}
 
         {snapshot && steps.length === 0 && (
           <div className="m2-empty">
@@ -1423,7 +1554,17 @@ function ConversationView({
         {composerHint && (
           <div className="m2-composer-hint">
             <Clock3 size={13} aria-hidden="true" />
-            <span>{composerHint}</span>
+            <span>{running && injectOnSend ? "不停止当前回复，直接送入会话让模型立刻读取" : composerHint}</span>
+            {running && canQueue && (
+              <button
+                type="button"
+                className={`m2-queue-front-toggle ${injectOnSend ? "is-active" : ""}`}
+                onClick={() => setInjectOnSend((current) => !current)}
+                disabled={busy === "send"}
+              >
+                {injectOnSend ? "已选直接发" : "不停止直接发"}
+              </button>
+            )}
           </div>
         )}
         {sendModels.isError && (
@@ -1600,7 +1741,7 @@ function ConversationView({
             ) : willQueue && canQueue ? (
               <>
                 <ArrowUp size={16} aria-hidden="true" />
-                <span>排队</span>
+                <span>{running && injectOnSend ? "直接发" : "排队"}</span>
               </>
             ) : (
               <>
@@ -1680,13 +1821,19 @@ function ProcessGroupView({
   onExplore: () => void;
 }) {
   const [open, setOpen] = useSaved(`fold.${storageId}`, false);
+  const summary = summarizeProcessGroup(steps);
+  const activeChecklistTitle = summary.checklist.find((item) => item.status === "in_progress")?.title ?? null;
+  const title = summary.focus ?? activeChecklistTitle ?? `思考与操作 · ${summary.visibleStepCount} 步`;
+  const subtitle = summary.focus || activeChecklistTitle ? `${summary.visibleStepCount} 步` : undefined;
   const preview = processPreview(steps, 3).map((item, idx, arr) => ({
     ...item,
     active: active && idx === arr.length - 1,
   }));
   return (
     <ProcessRail
-      title={`思考与操作 · ${steps.length} 步`}
+      title={title}
+      subtitle={subtitle}
+      checklist={summary.checklist}
       nodes={preview}
       open={open}
       onToggle={() => {
@@ -1694,7 +1841,7 @@ function ProcessGroupView({
         setOpen((current) => !current);
       }}
     >
-      {steps.map((step) => (
+      {summary.detailSteps.map((step) => (
         <StepView key={step.index} conversationId={conversationId} step={step} onExplore={onExplore} />
       ))}
     </ProcessRail>
@@ -2101,27 +2248,46 @@ function attachmentCardLabel(fileName: string) {
 
 function StepView({ conversationId, step, onExplore }: { conversationId: string; step: Step; onExplore: () => void }) {
   const messages = step.messages ?? [];
+  const inlineMedia = step.inlineMedia && step.inlineMedia.items.length > 0 ? step.inlineMedia : null;
+  const inlineMediaUrls = new Set(inlineMedia?.items.map((item) => item.url) ?? []);
   const attachments = (step.attachments ?? []).filter(
-    (file) => !messages.some((message) => message.text.includes(file.url) || (!!file.previewUrl && message.text.includes(file.previewUrl))),
+    (file) =>
+      !inlineMediaUrls.has(file.url)
+      && !messages.some((message) => message.text.includes(file.url) || (!!file.previewUrl && message.text.includes(file.previewUrl))),
   );
+  const returnTo = `/antigravity/${conversationId}`;
   return (
     <>
-      {messages.length === 0 && step.label && (
+      {messages.length === 0 && !inlineMedia && step.label && (
         <Fold storageId={`${conversationId}.${step.index}.tool`} label={step.label} onExplore={onExplore}>
           {step.detail ? <pre>{step.detail}</pre> : <p>操作已记录。</p>}
+          {step.subagentId && (
+            <Link className="m2-subagent-link" to={`/antigravity/${encodeURIComponent(step.subagentId)}`}>
+              打开子代理会话 →
+            </Link>
+          )}
         </Fold>
       )}
-      {messages.map((message, index) =>
-        message.role === "tool" || message.role === "reasoning" ? (
-          <Fold
-            key={`${message.role}-${index}`}
-            storageId={`${conversationId}.${step.index}.${message.role}.${index}`}
-            label={message.role === "reasoning" ? "思考" : "操作记录"}
-            onExplore={onExplore}
-          >
-            <ConversationMarkdown text={message.text} conversationId={conversationId} />
-          </Fold>
-        ) : message.role === "user" ? (
+      {inlineMedia && <InlineMediaCard media={inlineMedia} returnTo={returnTo} />}
+      {messages.map((message, index) => {
+        if (message.role === "tool" || message.role === "reasoning") {
+          const duration = message.role === "reasoning" ? formatThinkingDuration(step.thinkingDurationSec) : "";
+          const snippet = message.role === "reasoning" ? cleanPreviewLine(message.text, 26) : "";
+          const foldLabel = message.role === "reasoning"
+            ? [duration ? `思考 ${duration}` : "思考", snippet].filter(Boolean).join(" · ")
+            : (step.label || "操作记录");
+          return (
+            <Fold
+              key={`${message.role}-${index}`}
+              storageId={`${conversationId}.${step.index}.${message.role}.${index}`}
+              label={foldLabel}
+              onExplore={onExplore}
+            >
+              <ConversationMarkdown text={message.text} conversationId={conversationId} />
+            </Fold>
+          );
+        }
+        return message.role === "user" ? (
           <article className="m2-msg-user" key={`user-${index}`}>
             <header>
               <span>你</span>
@@ -2142,13 +2308,25 @@ function StepView({ conversationId, step, onExplore }: { conversationId: string;
               <ConversationMarkdown text={message.text} conversationId={conversationId} />
             </div>
           </article>
-        ),
-      )}
+        );
+      })}
       {attachments.length > 0 && (
         <div className="m2-attachments">
           {attachments.map((file) =>
             file.kind === "image" ? (
               <ConversationImage key={file.url} src={file.url} name={file.displayName} conversationId={conversationId} />
+            ) : isVideoAttachment(file.displayName, file.mimeType) ? (
+              <InlineMediaCard
+                key={file.url}
+                media={attachmentToInlineMedia({
+                  id: file.id,
+                  url: file.url,
+                  displayName: file.displayName,
+                  mimeType: file.mimeType,
+                  sizeBytes: file.sizeBytes,
+                })}
+                returnTo={returnTo}
+              />
             ) : isAudioAttachment(file.displayName, file.mimeType) ? (
               <AudioMessageCard key={file.url} src={file.url} name={file.displayName} downloadHref={file.url} />
             ) : (
@@ -2156,7 +2334,7 @@ function StepView({ conversationId, step, onExplore }: { conversationId: string;
                 className="m2-file-card"
                 key={file.url}
                 to={filePreviewHref(file.previewUrl ?? file.url, file.displayName) ?? file.url}
-                state={{ returnTo: `/antigravity/${conversationId}` }}
+                state={{ returnTo }}
               >
                 <span className="m2-file-ic" aria-hidden="true"><FileText size={18} /></span>
                 <span>
@@ -2202,7 +2380,17 @@ function ConversationMarkdown({ text, conversationId }: { text: string; conversa
             <a href={href} rel="noreferrer">{children}</a>
           );
         },
-        img: ({ src, alt }) => (typeof src === "string" ? <ConversationImage src={src} name={alt || "图片"} conversationId={conversationId} /> : null),
+        img: ({ src, alt }) => {
+          if (typeof src !== "string") return null;
+          const fileName = (() => {
+            try { return new URL(src, window.location.origin).searchParams.get("filename") || alt || "视频"; }
+            catch { return alt || "视频"; }
+          })();
+          if (isVideoAttachment(fileName)) {
+            return <InlineMediaCard media={attachmentToInlineMedia({ url: src, displayName: fileName })} returnTo={`/antigravity/${conversationId}`} />;
+          }
+          return <ConversationImage src={src} name={alt || "图片"} conversationId={conversationId} />;
+        },
       }}
     >
       {normalizeAntigravityMarkdown(text)}

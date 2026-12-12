@@ -23,13 +23,12 @@ function fangcunConnectorToken(path) {
 function fangcunConnectorAuthorized(request, expected) {
   const address = request.socket.remoteAddress || '';
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(address)) return false;
-  const candidate = request.headers['x-fangcun-token'];
+  const candidate = request.headers['x-fangcun-token'] ?? request.headers['x-codex-relay-token'];
   if (typeof candidate !== 'string' || !expected) return false;
   const a = Buffer.from(candidate), b = Buffer.from(expected);
   return a.length === b.length && __fangcunCrypto.timingSafeEqual(a, b);
 }
 `;
-
 
 // Fangcun connector v2: only authenticated requests renew the lease. The
 // native connection indicator still reflects actual native mobile sessions.
@@ -69,44 +68,72 @@ function replaceOnce(source, before, after) {
   if (source.split(before).length !== 2) throw new Error('Unreviewed DSH source: ' + before.slice(0, 70));
   return source.replace(before, after);
 }
+
+function replaceFirstMatching(source, pairs, label) {
+  const matched = pairs.filter(([before]) => source.includes(before));
+  if (matched.length !== 1) throw new Error('Unreviewed DSH source: ' + label);
+  return replaceOnce(source, matched[0][0], matched[0][1]);
+}
+
 export function patchDshConnector(source) {
   if (source.includes('// Fangcun connector v2:')) return source;
   let result = source;
   if (!source.includes('// Fangcun connector v1:')) {
     const oldPort = 'if (!development) return { profile: "dsh-desktop", harnessPort: defaultHarnessPort, mobilePort: 43127 };';
     const newPort = oldPort.replace('43127', '43130');
-    if (result.includes(oldPort)) result = replaceOnce(result, oldPort, newPort);
-    else if (result.split(newPort).length !== 2) throw new Error('DSH mobile port source changed');
     const oldPackagedPort = 'function desktopMobilePort(packaged, env = process.env) {\n  if (packaged) return 43127;';
     const newPackagedPort = oldPackagedPort.replace('43127', '43130');
-    if (result.includes(oldPackagedPort)) result = replaceOnce(result, oldPackagedPort, newPackagedPort);
+
+    let patchedAnyPort = false;
+    if (result.includes(oldPort)) {
+      result = replaceOnce(result, oldPort, newPort);
+      patchedAnyPort = true;
+    } else if (result.includes(newPort)) {
+      patchedAnyPort = true;
+    }
+    if (result.includes(oldPackagedPort)) {
+      result = replaceOnce(result, oldPackagedPort, newPackagedPort);
+      patchedAnyPort = true;
+    } else if (result.includes(newPackagedPort)) {
+      patchedAnyPort = true;
+    }
+    if (!patchedAnyPort) throw new Error('DSH mobile port source changed');
+
     result = replaceOnce(result,
       'class LanMobileBridge {\n  constructor(options) {\n    this.options = options;\n    this.now = options.now ?? Date.now;',
       'class LanMobileBridge {\n  constructor(options) {\n    this.options = options;\n    this.now = options.now ?? Date.now;\n    this.relayConnectorToken = fangcunConnectorToken(options.relayTokenPath);');
     result = replaceOnce(result,
       '  authorized(request, remoteAddress, connectionMode) {\n    const token = this.mobileToken(request);',
       '  authorized(request, remoteAddress, connectionMode) {\n    if (fangcunConnectorAuthorized(request, this.relayConnectorToken)) return true;\n    const token = this.mobileToken(request);');
-    const bridgeInits = [
-      'const mobileBridge = safeMode ? void 0 : new LanMobileBridge({\n    harnessUrl:',
-      'mobileBridge = new LanMobileBridge({\n    harnessUrl:',
-    ];
-    const totalHits = bridgeInits.reduce((sum, p) => sum + result.split(p).length - 1, 0);
-    if (totalHits !== 1) throw new Error('Unreviewed DSH source: mobileBridge init count=' + totalHits);
-    const bridgeInit = bridgeInits.find((p) => result.includes(p));
-    result = replaceOnce(result,
-      bridgeInit,
-      bridgeInit.replace('harnessUrl:', 'relayTokenPath: join(app.getPath("userData"), "desktop-service", "fangcun-token.txt"),\n    harnessUrl:'));
+
+    // Match both legacy (harnessUrl first) and newer v0.15+ (comment + product() before harnessUrl) initializers.
+    const bridgeRegex = /((?:const\s+)?mobileBridge\s*=\s*(?:safeMode\s*\?\s*void 0\s*:\s*)?new LanMobileBridge\(\{[\s\S]{0,400}?)(harnessUrl:)/g;
+    const bridgeMatches = [...result.matchAll(bridgeRegex)];
+    if (bridgeMatches.length !== 1) {
+      throw new Error('Unreviewed DSH source: mobileBridge init count=' + bridgeMatches.length);
+    }
+    const bridgeMatch = bridgeMatches[0];
+    const fullInit = bridgeMatch[0];
+    const replacementInit = `${bridgeMatch[1]}relayTokenPath: join(app.getPath("userData"), "desktop-service", "fangcun-token.txt"),\n    ${bridgeMatch[2]}`;
+    result = replaceOnce(result, fullInit, replacementInit);
+
     result = 'import * as __fangcunFs from "node:fs";\nimport * as __fangcunPath from "node:path";\nimport * as __fangcunCrypto from "node:crypto";\n' + result + CONNECTOR_HELPER;
   }
+
   result = replaceOnce(result,
     'if (fangcunConnectorAuthorized(request, this.relayConnectorToken)) return true;',
     'if (fangcunConnectorAuthorized(request, this.relayConnectorToken)) { fangcunTouch(this); return true; }');
-  result = replaceOnce(result,
-    '  async stop() {\n    const server = this.server;',
-    '  async stop() {\n    fangcunStop(this);\n    const server = this.server;');
-  result = replaceOnce(result,
-    '    if (connected) this.startMuxMonitor();\n    else this.muxAbort?.abort();',
-    '    if (connected || fangcunActive(this)) this.startMuxMonitor();\n    else this.muxAbort?.abort();');
+
+  result = replaceFirstMatching(result, [
+    ['  async stop() {\n    const server = this.server;', '  async stop() {\n    fangcunStop(this);\n    const server = this.server;'],
+    ['  async stop() {\n    const detach = this.detachProduct;', '  async stop() {\n    fangcunStop(this);\n    const detach = this.detachProduct;'],
+  ], 'async stop()');
+
+  result = replaceFirstMatching(result, [
+    ['    if (connected) this.startMuxMonitor();\n    else this.muxAbort?.abort();', '    if (connected || fangcunActive(this)) this.startMuxMonitor();\n    else this.muxAbort?.abort();'],
+    ['    if (connected || this.now() < this.remoteMuxUntil) this.startMuxMonitor();\n    else this.muxAbort?.abort();', '    if (connected || this.now() < this.remoteMuxUntil || fangcunActive(this)) this.startMuxMonitor();\n    else this.muxAbort?.abort();'],
+  ], 'syncConnected()');
+
   result = replaceOnce(result,
     '        this.muxAbort = void 0;\n        this.muxTask = void 0;\n      }\n    });',
     '        this.muxAbort = void 0;\n        this.muxTask = void 0;\n        this.workspaceSnapshot = void 0;\n        if (this.server && (this.sessions.size > 0 || fangcunActive(this))) fangcunRestart(this);\n      }\n    });');
@@ -116,10 +143,11 @@ export function patchDshConnector(source) {
   result = replaceOnce(result,
     '        this.eventClientId = void 0;\n        socket.send(JSON.stringify({',
     '        this.eventClientId = void 0;\n        this.workspaceSnapshot = void 0;\n        socket.send(JSON.stringify({');
+
   if (result.includes('43127')) throw new Error('Unpatched DSH port 43127 remains in main bundle');
   return result + CONNECTOR_LIFECYCLE;
-
 }
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [input, output] = process.argv.slice(2);
   if (!input || !output || resolve(input).toLowerCase() === resolve(output).toLowerCase()) throw new Error('Supply original ASAR and a new candidate output file');

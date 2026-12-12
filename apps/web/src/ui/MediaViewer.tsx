@@ -342,7 +342,10 @@ export function MediaViewer({
     const video = videoRef.current;
     if (!video) return;
     if (video.paused || video.ended) {
-      void video.play().catch(() => undefined);
+      if (video.readyState < 2) setBuffering(true);
+      void video.play().catch(() => {
+        setBuffering(false);
+      });
     } else {
       video.pause();
     }
@@ -606,7 +609,7 @@ export function MediaViewer({
         onPointerCancel={handlePointerEnd}
         onWheel={handleWheel}
       >
-        {!mediaLoaded && !mediaFailed && (
+        {!isVideo && !mediaLoaded && !mediaFailed && (
           <div className="media-cinema-loader" aria-label="正在加载媒体">
             <Loader2 className="media-cinema-spinner" />
           </div>
@@ -703,7 +706,7 @@ export function MediaViewer({
         )}
 
         {/* Center play / buffering orb for video */}
-        {isVideo && !mediaFailed && mediaLoaded && (
+        {isVideo && !mediaFailed && (
           <div className="media-cinema-center" onPointerDown={(e) => e.stopPropagation()}>
             {buffering ? (
               <div className="media-cinema-center-orb is-loading" aria-label="缓冲中">

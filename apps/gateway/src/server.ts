@@ -25,8 +25,10 @@ import { ThreadMediaStore } from "./files/thread-media-store.js";
 import { QueuedSendDispatcher } from "./queued-send-dispatcher.js";
 import { OfficialQueuedFollowupsStore } from "./official-queued-followups-store.js";
 import { registerDshIntegration } from "./integrations/dsh.js";
+import { registerHostAppsIntegration } from "./integrations/host-apps.js";
 import { registerAntigravityIntegration } from "./integrations/antigravity.js";
 import { registerAntigravityLocal } from "./integrations/antigravity-local.js";
+import { NotificationHub, registerNotificationRoutes, startDshNotificationWatcher } from "./notifications/notification-hub.js";
 import { createLanListener } from "./lan-listener.js";
 import { registerJsonCompression } from "./json-compression.js";
 
@@ -136,7 +138,7 @@ export async function createGateway(
       }
       reply.header(
         "Content-Security-Policy",
-        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'self'",
       );
       reply.header("X-Content-Type-Options", "nosniff");
       reply.header("Referrer-Policy", "no-referrer");
@@ -213,10 +215,33 @@ export async function createGateway(
       cursor = page.nextCursor;
     } while (true);
   });
-  registerDshIntegration(app, config.dsh, (request) => {
+  const sessionStillActive = (request: Parameters<typeof auth.context>[0]) => {
     const context = auth.context(request);
     return () => context.kind === "host" || database.listDevices().some((device) => device.id === context.device.id && device.revokedAt === null);
-  }, artifacts, config.dataDir);
+  };
+  registerDshIntegration(app, config.dsh, sessionStillActive, artifacts, config.dataDir);
+  registerHostAppsIntegration(app, config.dataDir, config.dsh);
+
+  const notifications = new NotificationHub(events.instanceId, {
+    isAntigravityQueued: (id) => Boolean(antigravity.hasQueuedWork?.(id)),
+  });
+  const onGatewayEventForNotifications = (event: import("./types.js").GatewayEvent) => {
+    notifications.observeCodexEvent(event);
+  };
+  events.on("event", onGatewayEventForNotifications);
+  let stopAntigravityNotifications: (() => void) | undefined;
+  const ensureAntigravityNotifications = () => {
+    if (stopAntigravityNotifications) return;
+    stopAntigravityNotifications = antigravity.subscribeSummaryUpdates?.((items, isBaseline) => {
+      notifications.observeAntigravitySnapshot(items, isBaseline);
+    });
+  };
+  const stopDshNotifications = startDshNotificationWatcher(notifications, config.dsh);
+  registerNotificationRoutes(app, notifications, sessionStillActive, {
+    onStreamConnected: () => {
+      ensureAntigravityNotifications();
+    },
+  });
   app.post("/api/v1/admin/shutdown", async (request) => {
     auth.requireHost(request);
     setImmediate(() => {
@@ -371,8 +396,14 @@ export async function createGateway(
         // The process manager exposes a diagnostic state and performs bounded retries.
       }
       queuedSends.start();
+      ensureAntigravityNotifications();
     },
     async close() {
+      events.off("event", onGatewayEventForNotifications);
+      stopAntigravityNotifications?.();
+      stopAntigravityNotifications = undefined;
+      stopDshNotifications();
+      notifications.close();
       clearInterval(webSocketHeartbeat);
       for (const client of webSockets.clients) {
         try { client.close(1001, "Gateway shutting down"); } catch { /* ignore closing client */ }

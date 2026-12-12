@@ -599,3 +599,54 @@ test("multipart uploads can exceed the JSON body limit while staying below the a
     assert.equal(upload.json().data.sizeBytes, content.length);
   });
 });
+
+test("same-origin device session can refresh a missing CSRF token while cross-site refresh is denied", async () => {
+  await withGateway(async (gateway, token) => {
+    const pairing = await gateway.app.inject({
+      method: "POST",
+      url: "/api/v1/admin/pairing",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      payload: {},
+    });
+    const pair = await gateway.app.inject({
+      method: "POST",
+      url: "/api/v1/pairing/complete",
+      headers: { origin: "https://relay.example.test", "content-type": "application/json" },
+      payload: { code: pairing.json().data.code, deviceName: "Phone CSRF Test" },
+    });
+    assert.equal(pair.statusCode, 200);
+    const cookie = pair.headers["set-cookie"]!.toString().split(";")[0]!;
+    const oldCsrf = pair.json().data.csrfToken as string;
+
+    const crossSite = await gateway.app.inject({
+      method: "GET",
+      url: "/api/v1/auth/csrf",
+      headers: { cookie, "sec-fetch-site": "cross-site" },
+    });
+    assert.equal(crossSite.statusCode, 403);
+    assert.equal(crossSite.json().error.code, "CSRF_DENIED");
+
+    const refreshed = await gateway.app.inject({
+      method: "GET",
+      url: "/api/v1/auth/csrf",
+      headers: { cookie, "sec-fetch-site": "same-origin" },
+    });
+    assert.equal(refreshed.statusCode, 200);
+    const nextCsrf = refreshed.json().data.csrfToken as string;
+    assert.ok(nextCsrf.length >= 32);
+    assert.notEqual(nextCsrf, oldCsrf);
+
+    const logoutWithNewCsrf = await gateway.app.inject({
+      method: "POST",
+      url: "/api/v1/auth/logout",
+      headers: {
+        cookie,
+        origin: "https://relay.example.test",
+        "x-csrf-token": nextCsrf,
+        "content-type": "application/json",
+      },
+      payload: {},
+    });
+    assert.equal(logoutWithNewCsrf.statusCode, 200);
+  });
+});

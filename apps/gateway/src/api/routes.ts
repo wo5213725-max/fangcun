@@ -80,6 +80,10 @@ export async function registerRoutes(app: FastifyInstance, dependencies: RouteDe
     return envelope(request, manager, auth.createPairingCode());
   });
 
+  app.get("/api/v1/auth/csrf", async (request) => {
+    return envelope(request, manager, auth.refreshDeviceCsrf(request));
+  });
+
   app.post("/api/v1/auth/logout", async (request, reply) => {
     emptyJsonSchema.parse(request.body);
     auth.logout(request);
@@ -129,6 +133,9 @@ export async function registerRoutes(app: FastifyInstance, dependencies: RouteDe
       "permissionProfiles.list",
       "artifacts.upload",
       "artifacts.download",
+      "hostApps.list",
+      "hostApps.start",
+      "hostApps.stop",
     ],
   }));
 
@@ -354,14 +361,13 @@ export async function registerRoutes(app: FastifyInstance, dependencies: RouteDe
     const artifactId = artifactIdSchema.parse((request.params as Record<string, unknown>).artifactId);
     const record = await artifacts.get(artifactId);
     reply.header("Content-Type", record.mimeType);
-    reply.header("Content-Length", String(record.sizeBytes));
     const query = request.query as Record<string, unknown>;
     const disposition = query.disposition === undefined ? "attachment" : String(query.disposition);
     if (!new Set(["attachment", "inline"]).has(disposition)) {
       throw httpError(400, "INVALID_DISPOSITION", "disposition must be attachment or inline");
     }
     reply.header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(record.displayName)}`);
-    return reply.send(await artifacts.openStream(record));
+    return sendFileRange(request, reply, record.sizeBytes, (range) => artifacts.openStream(record, range));
   });
 
   app.get("/api/v1/threads/:threadId/media/:mediaId", async (request, reply) => {
@@ -389,7 +395,6 @@ export async function registerRoutes(app: FastifyInstance, dependencies: RouteDe
       return reply.send(portable);
     }
     reply.header("Content-Type", record.mimeType);
-    reply.header("Content-Length", String(record.sizeBytes));
     reply.header("Content-Disposition", `${disposition}; filename*=UTF-8''${encodeURIComponent(record.displayName)}`);
     return sendFileRange(request, reply, record.sizeBytes, range => threadMedia.openStream(record, range));
   });
@@ -486,6 +491,7 @@ export async function registerRoutes(app: FastifyInstance, dependencies: RouteDe
     const result = await dedupe(database, auth, request, body.commandId, "turns.interrupt", { threadId, ...body }, async () => {
       await adapter.interruptTurn(threadId, body.turnId);
       await waitForTurnToStop(adapter, threadId, body.turnId);
+      queuedSends.wake();
       return { stopped: true };
     });
     return envelope(request, manager, result);
@@ -498,6 +504,18 @@ export async function registerRoutes(app: FastifyInstance, dependencies: RouteDe
     const body = threadCommandSchema.parse(request.body);
     const result = await dedupe(database, auth, request, body.commandId, "turns.queue.cancel", { threadId, queueId }, async () => ({
       cancelled: await queuedSends.cancel(threadId, queueId),
+      queueId,
+    }));
+    return envelope(request, manager, result);
+  });
+
+  app.post("/api/v1/threads/:threadId/queue/:queueId/prioritize", async (request) => {
+    ensureWritable(manager);
+    const threadId = getThreadId(request);
+    const queueId = threadIdSchema.parse((request.params as Record<string, unknown>).queueId);
+    const body = threadCommandSchema.parse(request.body);
+    const result = await dedupe(database, auth, request, body.commandId, "turns.queue.prioritize", { threadId, queueId }, async () => ({
+      prioritized: queuedSends.prioritize(threadId, queueId),
       queueId,
     }));
     return envelope(request, manager, result);
@@ -678,6 +696,7 @@ function enqueueRelaySend(
     submittedAttachments: SubmittedTurnAttachment[];
     resolvedAttachments: Array<{ kind: "image" | "file"; name: string; path: string }>;
     options: QueuedSendRecord["options"];
+    priority?: "normal" | "front";
   },
 ): { queued: true; queueId: string; threadId: string; createdAt: string } {
   const record = database.enqueueQueuedSend({
@@ -691,6 +710,7 @@ function enqueueRelaySend(
       path: resolved.path,
     })),
     options: input.options,
+    ...(input.priority ? { priority: input.priority } : {}),
   });
   dispatcher.wake();
   return {

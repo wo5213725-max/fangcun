@@ -10,8 +10,45 @@ type Obj = Record<string, any>;
 const object = (value: unknown): value is Obj => typeof value === "object" && value !== null && !Array.isArray(value);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const LINKS = /(!?)\[([^\]\r\n]*)\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))(?:\s+(?:"[^"\r\n]*"|'[^'\r\n]*'))?\s*\)/gu;
-const IMAGE_EXT = /\.(?:png|jpe?g|webp|gif|bmp|avif)$/i;
-const SAFE_EXT = /\.(?:png|jpe?g|webp|gif|bmp|avif|heic|heif|mp4|webm|mov|m4v|mkv|ogv|mp3|wav|m4a|flac|ogg|aac|opus|pdf|md|markdown|mdown|txt|html?|docx?|pptx?|xlsx?|odt|ods|odp|rtf|json|csv)$/i;
+const IMAGE_EXT = /\.(?:png|jpe?g|webp|gif|bmp|avif|svg)$/i;
+const VIDEO_EXT = /\.(?:mp4|webm|mov|m4v|mkv|ogv)$/i;
+const AUDIO_EXT = /\.(?:mp3|wav|m4a|flac|ogg|oga|aac|opus)$/i;
+const HTML_EXT = /\.html?$/i;
+const SAFE_EXT = /\.(?:png|jpe?g|webp|gif|bmp|avif|heic|heif|mp4|webm|mov|m4v|mkv|ogv|mp3|wav|m4a|flac|ogg|oga|aac|opus|pdf|md|markdown|mdown|txt|html?|docx?|pptx?|xlsx?|odt|ods|odp|rtf|json|csv)$/i;
+
+type InlineMediaKind = "video" | "audio" | "image" | "html";
+
+interface RawShowMediaItem {
+  path: string;
+  title?: string;
+  caption?: string;
+  kind?: string;
+}
+
+interface RawShowMediaPayload {
+  title?: string;
+  items: RawShowMediaItem[];
+}
+
+export interface ProjectedInlineMediaItem {
+  id: string;
+  kind: InlineMediaKind;
+  title: string;
+  caption?: string;
+  displayName: string;
+  mimeType: string;
+  sizeBytes: number;
+  url: string;
+  streamUrl: string;
+  downloadUrl: string;
+  previewUrl?: string;
+  missing?: boolean;
+}
+
+export interface ProjectedInlineMedia {
+  title?: string;
+  items: ProjectedInlineMediaItem[];
+}
 
 /** Decode only file URIs or local paths; never accept web, UNC or arbitrary schemes. */
 const localPath = localReference;
@@ -44,7 +81,89 @@ export function provenGeneratedPaths(steps: readonly Obj[]): Set<string> {
   return paths;
 }
 function imageKind(path: string, hinted?: string): "image" | "file" {
-  return IMAGE_EXT.test(path) || (typeof hinted === "string" && hinted.startsWith("image/")) ? "image" : "file";
+  if (VIDEO_EXT.test(path) || AUDIO_EXT.test(path) || HTML_EXT.test(path)) return "file";
+  return IMAGE_EXT.test(path) || (typeof hinted === "string" && hinted.startsWith("image/") && hinted !== "image/unknown") ? "image" : "file";
+}
+
+function inlineMediaKind(path: string, explicitKind?: string): InlineMediaKind | null {
+  const ext = extname(path).toLowerCase();
+  if (explicitKind === "audio" && (ext === ".webm" || ext === ".ogg")) return "audio";
+  if (VIDEO_EXT.test(path)) return "video";
+  if (AUDIO_EXT.test(path)) return "audio";
+  if (IMAGE_EXT.test(path)) return "image";
+  if (HTML_EXT.test(path)) return "html";
+  if (explicitKind === "video" || explicitKind === "audio" || explicitKind === "image" || explicitKind === "html") {
+    return explicitKind;
+  }
+  return null;
+}
+
+function parseJsonObject(value: unknown): Obj | null {
+  if (object(value)) return value;
+  if (typeof value !== "string" || !value.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return object(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractShowMediaPayload(step: Obj): RawShowMediaPayload | null {
+  const payload = payloadFor(step);
+  const mcpTool = object(step.mcpTool) ? step.mcpTool : object(payload.mcpTool) ? payload.mcpTool : null;
+  let argsObj: Obj | null = null;
+
+  if (mcpTool) {
+    const toolCall = object(mcpTool.toolCall) ? mcpTool.toolCall : null;
+    const toolName = typeof toolCall?.name === "string" ? toolCall.name : "";
+    const serverName = typeof mcpTool.serverName === "string" ? mcpTool.serverName : "";
+    if (toolName === "show_media" || (serverName === "inline-media_player" && toolName === "")) {
+      argsObj = parseJsonObject(toolCall?.argumentsJson ?? toolCall?.arguments ?? mcpTool.arguments);
+    }
+  }
+
+  if (!argsObj) {
+    const metadata = object(step.metadata) ? step.metadata : {};
+    const call = object(metadata.toolCall) ? metadata.toolCall : null;
+    const callName = typeof call?.name === "string" ? call.name : "";
+    if (callName === "show_media") {
+      argsObj = parseJsonObject(call?.argumentsJson ?? call?.arguments);
+    } else if (callName === "call_mcp_tool") {
+      const outer = parseJsonObject(call?.argumentsJson ?? call?.arguments);
+      const innerTool = typeof outer?.ToolName === "string" ? outer.ToolName.replace(/^"|"$/gu, "") : "";
+      const innerServer = typeof outer?.ServerName === "string" ? outer.ServerName.replace(/^"|"$/gu, "") : "";
+      if (innerTool === "show_media" || (innerServer === "inline-media_player" && innerTool === "")) {
+        argsObj = parseJsonObject(outer?.Arguments);
+      }
+    }
+  }
+
+  if (!argsObj || !Array.isArray(argsObj.items) || argsObj.items.length === 0) return null;
+
+  const items: RawShowMediaItem[] = [];
+  for (const rawEntry of argsObj.items.slice(0, 12)) {
+    if (typeof rawEntry === "string") {
+      const trimmed = rawEntry.trim();
+      if (trimmed) items.push({ path: trimmed });
+      continue;
+    }
+    if (!object(rawEntry) || typeof rawEntry.path !== "string" || !rawEntry.path.trim()) continue;
+    items.push({
+      path: rawEntry.path.trim(),
+      ...(typeof rawEntry.title === "string" && rawEntry.title.trim() ? { title: rawEntry.title.trim() } : {}),
+      ...(typeof rawEntry.caption === "string" && rawEntry.caption.trim() ? { caption: rawEntry.caption.trim() } : {}),
+      ...(typeof rawEntry.kind === "string" && rawEntry.kind.trim() ? { kind: rawEntry.kind.trim() } : {}),
+    });
+  }
+  if (items.length === 0) return null;
+  const title = typeof argsObj.title === "string" && argsObj.title.trim() ? argsObj.title.trim() : undefined;
+  return { ...(title ? { title } : {}), items };
+}
+
+function appendDisposition(url: string, disposition: "inline" | "attachment"): string {
+  const separator = url.includes("?") ? "&" : "?";
+  return `${url}${separator}disposition=${disposition}`;
 }
 function messageText(message: unknown): string | null {
   return object(message) && typeof message.text === "string" ? message.text : null;
@@ -122,11 +241,62 @@ export async function projectAntigravityMedia(store: ThreadMediaStore, id: strin
     const action = object(payload.codeAction) ? payload.codeAction : {};
     const actionResult = object(action.actionResult) ? action.actionResult : {};
     if (object(actionResult.edit)) add(actionResult.edit.absoluteUri);
+
+    const showMedia = extractShowMediaPayload(step);
+    const showMediaEntries: Array<{ raw: RawShowMediaItem; path: string; kind: InlineMediaKind; allowedRoot: string }> = [];
+    if (showMedia) {
+      for (const rawItem of showMedia.items) {
+        const resolved = localPath(rawItem.path);
+        if (!resolved) continue;
+        const kind = inlineMediaKind(resolved, rawItem.kind);
+        if (!kind) continue;
+        const allowedRoot = allowedRootForFile(resolved, workspaceRoots);
+        if (!allowedRoot) continue;
+        showMediaEntries.push({ raw: rawItem, path: resolved, kind, allowedRoot });
+        candidates.push({ path: resolved, allowedRoot, kind: kind === "image" ? "image" : "file" });
+      }
+    }
+
     const registrations = await store.register(thread, candidates.map((candidate) => ({
       turnId: String(view.index), path: candidate.path, displayName: basename(candidate.path), hintedKind: candidate.kind, allowedRoot: candidate.allowedRoot,
       ...(candidate.rawPath ? { markdownPath: candidate.rawPath } : {}),
     })));
     const urls = new Map(registrations.map((entry) => [entry.candidate.markdownPath, entry.media.previewUrl ?? entry.media.url]));
+    const mediaByPath = new Map<string, PublicThreadMedia>();
+    for (const entry of registrations) {
+      const normalized = process.platform === "win32" ? resolve(entry.candidate.path).toLowerCase() : resolve(entry.candidate.path);
+      mediaByPath.set(normalized, entry.media);
+    }
+
+    if (showMedia && showMediaEntries.length > 0) {
+      const inlineItems: ProjectedInlineMediaItem[] = [];
+      for (const entry of showMediaEntries) {
+        const normalized = process.platform === "win32" ? resolve(entry.path).toLowerCase() : resolve(entry.path);
+        const media = mediaByPath.get(normalized);
+        if (!media) continue;
+        const missing = media.sizeBytes === 0 && media.createdAt === "1970-01-01T00:00:00.000Z";
+        inlineItems.push({
+          id: media.id,
+          kind: entry.kind,
+          title: entry.raw.title || media.displayName,
+          ...(entry.raw.caption ? { caption: entry.raw.caption } : {}),
+          displayName: media.displayName,
+          mimeType: media.mimeType,
+          sizeBytes: media.sizeBytes,
+          url: media.url,
+          streamUrl: entry.kind === "html" ? (media.previewUrl ?? appendDisposition(media.url, "inline")) : appendDisposition(media.url, "inline"),
+          downloadUrl: appendDisposition(media.url, "attachment"),
+          ...(media.previewUrl ? { previewUrl: media.previewUrl } : {}),
+          ...(missing ? { missing: true } : {}),
+        });
+      }
+      if (inlineItems.length > 0) {
+        view.inlineMedia = {
+          ...(showMedia.title ? { title: showMedia.title } : {}),
+          items: inlineItems,
+        } satisfies ProjectedInlineMedia;
+      }
+    }
     for (const message of Array.isArray(view.messages) ? view.messages : []) {
       if (!object(message) || typeof message.text !== "string") continue;
       message.text = message.text.replace(LINKS, (original: string, marker: string, label: string, bracketed: string | undefined, bare: string | undefined) => {

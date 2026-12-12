@@ -144,4 +144,40 @@ public final class CompletionMonitorServiceTest {
         assertEquals("turn-current", CompletionMonitorService.mergedActiveTurns(previous,
                 new CompletionMonitorService.MonitorSnapshot(new HashMap<>(), terminals)).get("thread-1"));
     }
+
+    @Test
+    public void parsesRealtimeSseHelloAndNotificationPayloads() {
+        CompletionMonitorService.StreamHello hello = CompletionMonitorService.parseStreamHello(
+                "{\"instanceId\":\"gw-1\",\"head\":42,\"reset\":true}");
+        assertEquals("gw-1", hello.instanceId);
+        assertEquals(42L, hello.head);
+        assertTrue(hello.reset);
+
+        CompletionMonitorService.StreamNotification ag = CompletionMonitorService.parseStreamNotification(
+                "{\"seq\":43,\"instanceId\":\"gw-1\",\"id\":\"ag:completed:c1:12\",\"source\":\"antigravity\","
+                        + "\"kind\":\"completed\",\"sessionId\":\"c1\",\"title\":\"反重力已完成\","
+                        + "\"body\":\"「剧本梳理」已回复完毕\",\"route\":\"/antigravity/c1\"}");
+        assertEquals(43L, ag.seq);
+        assertEquals("antigravity", ag.source);
+        assertEquals("反重力已完成", ag.title);
+        assertEquals("/antigravity/c1", ag.route);
+
+        assertEquals(null, CompletionMonitorService.parseStreamHello("{}"));
+        assertEquals(null, CompletionMonitorService.parseStreamNotification("{\"id\":\"only-id\"}"));
+    }
+
+    @Test
+    public void validatesNotificationRoutesStrictly() {
+        assertTrue(TaskNotificationHelper.isSafeNotificationRoute("/antigravity/conv-1"));
+        assertTrue(TaskNotificationHelper.isSafeNotificationRoute("/threads/thread-1"));
+        assertTrue(TaskNotificationHelper.isSafeNotificationRoute("/dsh-workspace/session-1"));
+        assertTrue(TaskNotificationHelper.isSafeNotificationRoute("/settings"));
+        assertTrue(TaskNotificationHelper.isSafeNotificationRoute("/pending"));
+
+        assertFalse(TaskNotificationHelper.isSafeNotificationRoute("https://evil.example/"));
+        assertFalse(TaskNotificationHelper.isSafeNotificationRoute("/antigravity/../pair"));
+        assertFalse(TaskNotificationHelper.isSafeNotificationRoute("/pair#pair=secret"));
+        assertFalse(TaskNotificationHelper.isSafeNotificationRoute("//evil.example/antigravity"));
+        assertFalse(TaskNotificationHelper.isSafeNotificationRoute("/antigravity/bad\nid"));
+    }
 }

@@ -75,6 +75,9 @@ test("readAntigravitySwarm parses members, plan, and board posts with mentions",
     assert.deepEqual(snap.posts[0]?.mentions, ["opus"]);
     assert.deepEqual(snap.posts[1]?.mentions, ["coordinator"]);
     assert.equal(formatSwarmModelLabel("claude-opus-5-5-high"), "Claude Opus 5.5 (High)");
+    assert.equal(formatSwarmModelLabel("claude-sonnet-5-5-high"), "Claude Sonnet 5.5 (High)");
+    assert.equal(formatSwarmModelLabel("gemini-4-hydrogen-low"), "Gemini 4 Hydrogen (Low)");
+    assert.equal(formatSwarmModelLabel("gemini-pro-orchestrator-neon"), "Orchestrator (Neon)");
   } finally {
     await rm(root, { recursive: true, force: true });
   }

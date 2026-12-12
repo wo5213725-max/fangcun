@@ -43,6 +43,12 @@ export class QueuedSendDispatcher {
     void this.dispatch();
   }
 
+  prioritize(threadId: string, clientUserMessageId: string): boolean {
+    const prioritized = this.database.prioritizeQueuedSend(clientUserMessageId, threadId);
+    if (prioritized) this.wake();
+    return prioritized;
+  }
+
   async cancel(threadId: string, clientUserMessageId: string): Promise<boolean> {
     this.#cancelled.add(clientUserMessageId);
     try {

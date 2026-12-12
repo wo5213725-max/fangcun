@@ -28,6 +28,7 @@ export type AgDesktopRow = {
 type DbRow = {
   conversation_id: string; title: string; status: string; project_id: string; step_count: number;
   last_modified_time: string; workspace_uris: string; parent_conversation_id: string; not_fully_idle: number; killed: number;
+  nesting_depth?: number; agent_name?: string;
 };
 
 function workspaces(value: string): string[] {
@@ -52,8 +53,14 @@ export class AntigravityDesktopStore {
   rows(): AgDesktopRow[] {
     const db = new DatabaseSync(join(this.root, "conversation_summaries.db"), { readOnly: true, timeout: 500 });
     try {
-      const rows = db.prepare(`SELECT conversation_id,title,status,project_id,step_count,last_modified_time,workspace_uris,parent_conversation_id,not_fully_idle,killed
-        FROM conversation_summaries WHERE app_data_dir = 'antigravity' ORDER BY last_modified_time DESC LIMIT 5000`).all() as unknown as DbRow[];
+      let rows: DbRow[];
+      try {
+        rows = db.prepare(`SELECT conversation_id,title,status,project_id,step_count,last_modified_time,workspace_uris,parent_conversation_id,not_fully_idle,killed,nesting_depth,agent_name
+          FROM conversation_summaries WHERE app_data_dir = 'antigravity' ORDER BY last_modified_time DESC LIMIT 5000`).all() as unknown as DbRow[];
+      } catch {
+        rows = db.prepare(`SELECT conversation_id,title,status,project_id,step_count,last_modified_time,workspace_uris,parent_conversation_id,not_fully_idle,killed
+          FROM conversation_summaries WHERE app_data_dir = 'antigravity' ORDER BY last_modified_time DESC LIMIT 5000`).all() as unknown as DbRow[];
+      }
       const names = new Map<string, string>();
       try {
         const named = db.prepare(`SELECT s.project_id, f.project FROM conversations_fts AS f
@@ -67,6 +74,9 @@ export class AntigravityDesktopStore {
         const paths = workspaces(row.workspace_uris);
         const updated = new Date(row.last_modified_time?.replace(" ", "T") ?? "");
         const parentId = agId.test(row.parent_conversation_id) ? row.parent_conversation_id : null;
+        const isSubagent = parentId !== null
+          || (typeof row.nesting_depth === "number" && row.nesting_depth > 0)
+          || (typeof row.agent_name === "string" && row.agent_name.trim() !== "");
         const activeStatus = /RUNNING|BUSY|CANCELING|WAITING/u.test(row.status);
         // Antigravity 2.34.0 can leave not_fully_idle=1 on settled IDLE summaries; only an active status or missing status blocks sending.
         const busy = activeStatus || (!row.status && row.not_fully_idle === 1);
@@ -78,7 +88,7 @@ export class AntigravityDesktopStore {
           status: busy && !/RUNNING|BUSY|CANCELING/u.test(row.status) ? "CASCADE_RUN_STATUS_RUNNING" : row.status || "CASCADE_RUN_STATUS_IDLE",
           stepCount: Number.isSafeInteger(row.step_count) ? Math.max(0, row.step_count) : 0,
           updatedAt: Number.isNaN(updated.getTime()) ? null : updated.toISOString(),
-          parentId, isSubagent: parentId !== null, workspaces: paths, ...(project ? { project } : {}),
+          parentId, isSubagent, workspaces: paths, ...(project ? { project } : {}),
         };
       });
     } finally { db.close(); }

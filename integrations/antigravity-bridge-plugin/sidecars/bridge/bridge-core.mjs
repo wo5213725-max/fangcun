@@ -1,7 +1,7 @@
 import { execFile as execFileCb } from "node:child_process";
 import { createHash, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { open, readFile, stat } from "node:fs/promises";
+import { open, readdir, readFile, stat } from "node:fs/promises";
 import http from "node:http";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -90,6 +90,56 @@ async function readLogTail(filePath, maxBytes = 256 * 1024) {
 export function defaultDataDir(env = process.env) {
   if (env.LOCALAPPDATA) return join(env.LOCALAPPDATA, "Fangcun");
   return join(homedir(), "AppData", "Local", "Fangcun");
+}
+
+export function defaultDaemonDir(env = process.env) {
+  const home = env.USERPROFILE || env.HOME || homedir();
+  return join(home, ".gemini", "antigravity", "daemon");
+}
+
+function defaultIsPidAlive(pid) {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error?.code === "EPERM";
+  }
+}
+
+export async function readDaemonHubPorts(daemonDir, isPidAlive = defaultIsPidAlive) {
+  if (!daemonDir) return [];
+  let entries;
+  try {
+    entries = await readdir(daemonDir);
+  } catch {
+    return [];
+  }
+  const files = entries.filter((name) => /^hub_\d+\.json$/i.test(name));
+  if (files.length === 0) return [];
+  const withStats = (await Promise.all(files.map(async (name) => {
+    const fullPath = join(daemonDir, name);
+    try {
+      const info = await stat(fullPath);
+      return info.isFile() ? { fullPath, mtimeMs: info.mtimeMs } : null;
+    } catch {
+      return null;
+    }
+  }))).filter(Boolean).sort((a, b) => b.mtimeMs - a.mtimeMs).slice(0, 24);
+  const ports = new Set();
+  for (const item of withStats) {
+    try {
+      const parsed = JSON.parse(await readFile(item.fullPath, "utf8"));
+      const port = Number(parsed?.httpPort);
+      const pid = Number(parsed?.pid);
+      if (Number.isInteger(port) && port >= 1 && port <= 65535 && Number.isSafeInteger(pid) && pid > 0 && isPidAlive(pid)) {
+        ports.add(port);
+      }
+    } catch {
+      // Ignore unreadable or malformed daemon descriptors.
+    }
+  }
+  return [...ports];
 }
 
 export function defaultLogPaths(env = process.env) {
@@ -260,6 +310,8 @@ export function createBridgeHandler(options = {}) {
   const csrfToken = typeof env.ANTIGRAVITY_CSRF_TOKEN === "string" ? env.ANTIGRAVITY_CSRF_TOKEN.trim() : "";
   const csrfFingerprint = csrfToken ? createHash("sha256").update(csrfToken, "utf8").digest("hex").slice(0, 8) : "";
   const logPaths = options.logPaths ?? defaultLogPaths(env);
+  const daemonDir = options.daemonDir !== undefined ? options.daemonDir : defaultDaemonDir(env);
+  const isPidAlive = options.isPidAlive ?? defaultIsPidAlive;
   const onStaleCredentials = options.onStaleCredentials;
   const sendViaAgentApi = options.sendViaAgentApi ?? defaultSendViaAgentApi({ env, languageServerExe: options.languageServerExe });
   const customProbe = options.probeHealth;
@@ -283,6 +335,7 @@ export function createBridgeHandler(options = {}) {
     const candidates = new Set();
     const envPort = parseLoopbackPort(env.ANTIGRAVITY_LS_ADDRESS);
     if (!forceRefresh && envPort) candidates.add(envPort);
+    for (const p of await readDaemonHubPorts(daemonDir, isPidAlive)) candidates.add(p);
     for (const file of logPaths) {
       try {
         const tail = await readLogTail(file);

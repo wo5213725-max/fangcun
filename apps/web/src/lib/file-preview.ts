@@ -28,7 +28,7 @@ export function filePreviewKind(name: string): FilePreviewKind {
   if (["doc", "docx", "odt", "rtf", "xls", "xlsx", "ods", "ppt", "pptx", "odp"].includes(extension)) return "office";
   if (["html", "htm"].includes(extension)) return "html";
   if (["mp3", "wav", "ogg", "m4a", "aac", "flac"].includes(extension)) return "audio";
-  if (["mp4", "webm", "mov", "m4v", "ogv"].includes(extension)) return "video";
+  if (["mp4", "webm", "mov", "m4v", "mkv", "ogv"].includes(extension)) return "video";
   if (["txt", "log", "csv", "tsv", "json", "jsonl", "yaml", "yml", "xml", "toml", "ini", "cfg", "js", "jsx", "ts", "tsx", "css", "py", "ps1", "sh", "sql", "srt", "vtt", "c", "h", "cpp", "java", "rs", "go"].includes(extension)) return "text";
   return "unsupported";
 }

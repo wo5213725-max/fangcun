@@ -5,6 +5,7 @@ import {
   ArrowUp,
   Archive,
   ArchiveRestore,
+  Bell,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -49,7 +50,7 @@ import { configureAndroidGateways } from "./lib/android-gateways";
 import { androidVersionFromUserAgent, compareAndroidVersions, hasAndroidUpdate, parseAndroidUpdateManifest, type AndroidUpdateManifest } from "./lib/android-update";
 import { normalizeChatMarkdown } from "./lib/chat-markdown";
 import { copyText } from "./lib/clipboard";
-import type { Health, PendingRequest, PendingResolution, ThreadContextUsage, UsageLimit, UsageWindow } from "./lib/contracts";
+import type { Health, HostAppId, HostAppStatus, PendingRequest, PendingResolution, ThreadContextUsage, UsageLimit, UsageWindow } from "./lib/contracts";
 import { desktopBridge, isDesktopEnvironment, isExternalWebUrl, type DesktopBootstrapResult, type DesktopSettings } from "./lib/desktop";
 import { toDataURL } from "qrcode";
 import { useGatewayEvents, backendConnection, type LiveConnection } from "./lib/events";
@@ -70,6 +71,7 @@ import { Gauge } from "./ui/Gauge";
 import { SegBar } from "./ui/SegBar";
 import { RunGlyph, WaveBars } from "./ui/BrandMark";
 import { AudioMessageCard, VoiceHoldButton, VoiceModeToggle } from "./ui/VoiceHoldBar";
+import { InlineMediaCard, attachmentToInlineMedia, isVideoAttachment } from "./ui/InlineMediaCard";
 import { isAudioAttachment, type VoiceCaptureResult } from "./lib/voice-recorder";
 import { captureTimelinePosition, maintainTimelinePosition, readTimelinePosition, writeTimelinePosition } from "./lib/timeline-position";
 import { activeTurnId, activityElapsedDuration, activityTurnState, turnElapsedDuration, composeThreadPages, extractThreadId, formatElapsedDuration, groupTimelineByTurn, groupThreadsByProject, hasQueuedSend, modelOptions, normalizeProject, normalizeThread, normalizeTimeline, reasoningEffortsForModel, relayCompletionTransitions, runningThreads, threadDetailState, validReasoningEffort, type ActivityTurnState, type DisplayProject, type DisplayThread, type TimelineAttachmentModel, type TimelineItemModel } from "./lib/normalize";
@@ -1169,6 +1171,12 @@ function LiveThreadPage({ connection, health, onOpenPending }: { connection: Con
       await client.invalidateQueries({ queryKey: ["thread", threadId] });
     },
   });
+  const prioritizeQueued = useMutation({
+    mutationFn: (queueId: string) => gatewayApi.prioritizeQueued(threadId, queueId, commandId()),
+    onSettled: async () => {
+      await client.invalidateQueries({ queryKey: ["thread", threadId] });
+    },
+  });
 
   function operationId(kind: string): string {
     if (actionOperation.current?.kind !== kind) actionOperation.current = { kind, id: commandId() };
@@ -1301,23 +1309,51 @@ function LiveThreadPage({ connection, health, onOpenPending }: { connection: Con
         {thread.isFetchNextPageError && <InlineError error={new Error("无法加载更早消息")} />}
         <div className="date-separator"><span>会话历史</span></div>
         {timeline.length === 0 ? <div className="m2-empty"><RunGlyph staticMode /><strong>这是一个空会话</strong><span>在下方发送第一条消息。</span></div> : <TimelineStream items={timeline} live={connection === "live"} renderItem={(item) => <TimelineItem item={item} onAnswer={item.type === "assistant" && "unansweredQuestionIds" in item && (item.unansweredQuestionIds?.length ?? 0) > 0 ? () => setAnswerItemId(item.id) : undefined} answerDisabled={!writable} onFork={canFork && branchableReplies.has(item.id) ? (turnId) => forkThread.mutate(turnId) : undefined} forkState={forkThread.isPending && forkThread.variables === (item.type === "assistant" ? item.turnId : undefined) ? "pending" : "idle"} forkDisabled={!writable || forkThread.isPending} />} />}
-        {(full.queuedSends ?? []).map((queued) => {
-          const officialDesktop = queued.source === "official-desktop";
-          const unconfirmed = queued.status === "unknown";
-          return <article className={`queued-send m2-queued ${officialDesktop ? "is-official" : ""}`} key={queued.id} role="status">
-            <span className="m2-queued-ic"><Clock3 size={16} /></span>
-            <div>
-              <strong>{unconfirmed ? "消息接收状态待确认" : officialDesktop ? "电脑端 Codex 排队" : "等待当前任务结束"}</strong>
-              <p>{queued.text}</p>
-              <div className="m2-queued-foot">
-                <small>{unconfirmed ? "可能已发送；请检查任务记录，Relay 不会自动重发。" : officialDesktop
-                  ? "由电脑端 Codex 管理 · 手机端同步显示（只读）"
-                  : `Relay 会确认任务空闲后再启动，消息不会丢失${queued.attachments.length > 0 ? ` · ${queued.attachments.length} 个附件` : ""}`}</small>
-                {!queued.readOnly && <button type="button" disabled={cancelQueued.isPending} onClick={() => cancelQueued.mutate(queued.id)}>{cancelQueued.isPending && cancelQueued.variables === queued.id ? "正在处理" : unconfirmed ? "移除此提示" : "取消发送"}</button>}
+        {(() => {
+          const allQueued = full.queuedSends ?? [];
+          const firstManageableQueuedId = allQueued.find((q) => !q.readOnly && q.status === "queued")?.id ?? null;
+          return allQueued.map((queued, index) => {
+            const officialDesktop = queued.source === "official-desktop";
+            const unconfirmed = queued.status === "unknown";
+            const canPrioritize = !queued.readOnly
+              && queued.status === "queued"
+              && firstManageableQueuedId !== null
+              && queued.id !== firstManageableQueuedId;
+            return <article className={`queued-send m2-queued ${officialDesktop ? "is-official" : ""}`} key={queued.id} role="status">
+              <span className="m2-queued-ic"><Clock3 size={16} /></span>
+              <div>
+                <strong>{unconfirmed ? "消息接收状态待确认" : officialDesktop ? `电脑端 Codex 排队 · 第 ${index + 1} 条` : `等待当前任务结束 · 第 ${index + 1} 条`}</strong>
+                <p>{queued.text}</p>
+                <div className="m2-queued-foot">
+                  <small>{unconfirmed ? "可能已发送；请检查任务记录，Relay 不会自动重发。" : officialDesktop
+                    ? "由电脑端 Codex 管理 · 手机端同步显示（只读）"
+                    : `Relay 会确认任务空闲后再启动，消息不会丢失${queued.attachments.length > 0 ? ` · ${queued.attachments.length} 个附件` : ""}`}</small>
+                  {!queued.readOnly && (
+                    <span className="m2-queued-actions">
+                      {canPrioritize && (
+                        <button
+                          type="button"
+                          className="is-primary"
+                          disabled={prioritizeQueued.isPending || cancelQueued.isPending}
+                          onClick={() => prioritizeQueued.mutate(queued.id)}
+                        >
+                          {prioritizeQueued.isPending && prioritizeQueued.variables === queued.id ? "插队中" : "插队"}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={cancelQueued.isPending || prioritizeQueued.isPending}
+                        onClick={() => cancelQueued.mutate(queued.id)}
+                      >
+                        {cancelQueued.isPending && cancelQueued.variables === queued.id ? "正在处理" : unconfirmed ? "移除此提示" : "取消发送"}
+                      </button>
+                    </span>
+                  )}
+                </div>
               </div>
-            </div>
-          </article>;
-        })}
+            </article>;
+          });
+        })()}
         {relevantPending.map((item) => <LivePendingCard key={item.requestId} pending={item} writable={pendingWrite.writable} canResolve={pendingWrite.canResolve} />)}
         {forkThread.error && <InlineError error={forkThread.error} />}
       </div>
@@ -1559,6 +1595,8 @@ function LiveSettingsPage({ hostConnection, health, appearance, pendingCount }: 
         )}
       </div>
 
+      <AndroidPushSettings />
+      <HostAppsSettings />
       <AndroidAppUpdateSettings />
       <DesktopHostSettings />
 
@@ -2169,6 +2207,19 @@ function TimelineItem({ item, onFork, onAnswer, answerDisabled = false, forkStat
                 <img src={url} alt={attachment.name} loading="lazy" />
                 <span><Maximize2 />点击放大</span>
               </Link>
+            ) : isVideoAttachment(attachment.name, attachment.mimeType) ? (
+              <InlineMediaCard
+                key={attachment.id}
+                media={attachmentToInlineMedia({
+                  id: attachment.id,
+                  url,
+                  displayName: attachment.name,
+                  mimeType: attachment.mimeType,
+                  sizeBytes: attachment.sizeBytes,
+                  downloadUrl: attachment.url ? undefined : gatewayApi.artifactUrl(attachment.id, false),
+                })}
+                returnTo={attachmentLocation.pathname + attachmentLocation.search}
+              />
             ) : isAudioAttachment(attachment.name, attachment.mimeType) ? (
               <AudioMessageCard key={attachment.id} src={url} name={attachment.name} downloadHref={gatewayApi.artifactUrl(attachment.id, false)} />
             ) : (
@@ -2365,6 +2416,337 @@ function PairingQr({ value }: { value: string }) {
   const [src, setSrc] = useState<string | null>(null);
   useEffect(() => { void toDataURL(value, { width: 180, margin: 1, errorCorrectionLevel: "M" }).then(setSrc).catch(() => setSrc(null)); }, [value]);
   return <div className="pairing-qr" aria-label="手机配对二维码">{src === null ? <QrCode /> : <img src={src} alt="手机配对二维码" />}</div>;
+}
+
+type AndroidMonitorStatus = {
+  serviceRunning: boolean;
+  state: string;
+  transport: string;
+  lastHeartbeatAt: number;
+  lastEventAt: number;
+  lastError: string;
+  notificationPermission: boolean;
+  ignoringBatteryOptimizations: boolean;
+  manufacturer: string;
+  sdkInt: number;
+};
+
+function readAndroidMonitorStatus(): AndroidMonitorStatus | null {
+  const raw = window.FangcunAndroidNotifications?.getMonitorStatus?.();
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as Partial<AndroidMonitorStatus>;
+    return {
+      serviceRunning: Boolean(parsed.serviceRunning),
+      state: typeof parsed.state === "string" ? parsed.state : "stopped",
+      transport: typeof parsed.transport === "string" ? parsed.transport : "",
+      lastHeartbeatAt: typeof parsed.lastHeartbeatAt === "number" ? parsed.lastHeartbeatAt : 0,
+      lastEventAt: typeof parsed.lastEventAt === "number" ? parsed.lastEventAt : 0,
+      lastError: typeof parsed.lastError === "string" ? parsed.lastError : "",
+      notificationPermission: Boolean(parsed.notificationPermission),
+      ignoringBatteryOptimizations: Boolean(parsed.ignoringBatteryOptimizations),
+      manufacturer: typeof parsed.manufacturer === "string" ? parsed.manufacturer : "",
+      sdkInt: typeof parsed.sdkInt === "number" ? parsed.sdkInt : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function AndroidPushSettings() {
+  const isAndroid = navigator.userAgent.includes("FangcunAndroid/");
+  const [status, setStatus] = useState<AndroidMonitorStatus | null>(() => (isAndroid ? readAndroidMonitorStatus() : null));
+  const [testHint, setTestHint] = useState<string | null>(null);
+  const testPush = useMutation({
+    mutationFn: () => gatewayApi.sendTestNotification(5_000),
+    onSuccess: () => {
+      setTestHint("已预约 5 秒后推送：现在可切回桌面或锁屏，验证后台是否响铃弹横幅。");
+    },
+    onError: (err) => {
+      setTestHint(errorMessage(err));
+    },
+  });
+
+  useEffect(() => {
+    if (!isAndroid) return;
+    const refresh = () => setStatus(readAndroidMonitorStatus());
+    refresh();
+    const timer = window.setInterval(refresh, 3_000);
+    window.addEventListener("fangcun-resume", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("fangcun-resume", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [isAndroid]);
+
+  if (!isAndroid || status === null) return null;
+
+  const isXiaomi = /xiaomi|redmi|poco/iu.test(status.manufacturer);
+  const heartbeatAgoSec = status.lastHeartbeatAt > 0
+    ? Math.max(0, Math.round((Date.now() - status.lastHeartbeatAt) / 1_000))
+    : null;
+  const transportLabel = status.transport === "lan"
+    ? "家庭 Wi-Fi"
+    : status.transport === "public"
+      ? "公网线路"
+      : "";
+  const stateLabelText = status.state === "connected"
+    ? `实时已连接${transportLabel ? ` · ${transportLabel}` : ""}`
+    : status.state === "fallback_polling"
+      ? "兼容轮询中"
+      : status.state === "connecting"
+        ? "正在连接…"
+        : status.state === "reconnecting"
+          ? "正在重连…"
+          : status.state === "unauthorized"
+            ? "等待配对授权"
+            : "未运行";
+  const statePillClass = status.state === "connected"
+    ? "is-ok"
+    : status.state === "connecting" || status.state === "reconnecting" || status.state === "fallback_polling"
+      ? "is-wait"
+      : "is-danger";
+
+  return (
+    <>
+      <div className="m2-sec-label">后台推送与保活</div>
+      <div className="m2-grp">
+        <div className="m2-sr">
+          <span className="m2-si"><Bell size={18} /></span>
+          <span className="m2-sr-copy">
+            <strong>实时推送通道</strong>
+            <small>
+              {status.state === "connected"
+                ? `覆盖反重力、Codex 与 DSH${heartbeatAgoSec !== null ? ` · ${heartbeatAgoSec} 秒前心跳` : ""}`
+                : status.lastError || "点击右侧立即重连电脑端通知流"}
+            </small>
+          </span>
+          <em style={{ display: "inline-flex", alignItems: "center", gap: 8 }}>
+            <span className={`m2-pill ${statePillClass}`}>{stateLabelText}</span>
+            <button
+              type="button"
+              className="m2-pill"
+              onClick={() => {
+                window.FangcunAndroidNotifications?.reconnectMonitor?.();
+                window.setTimeout(() => setStatus(readAndroidMonitorStatus()), 400);
+              }}
+            >
+              重连
+            </button>
+          </em>
+        </div>
+
+        <button
+          type="button"
+          className="m2-sr"
+          style={{ width: "100%", textAlign: "left", background: "transparent", border: 0 }}
+          onClick={() => {
+            if (!status.notificationPermission) {
+              window.FangcunAndroidNotifications?.requestNotificationPermission?.();
+            } else {
+              window.FangcunAndroidNotifications?.openNotificationSettings?.();
+            }
+          }}
+        >
+          <span className="m2-si"><ShieldCheck size={18} /></span>
+          <span className="m2-sr-copy">
+            <strong>系统通知与横幅</strong>
+            <small>
+              {status.notificationPermission
+                ? "已开启通知权限，点此可检查悬浮通知和锁屏显示"
+                : "未开启通知权限，切后台无法弹出任何提醒"}
+            </small>
+          </span>
+          <em>
+            <span className={`m2-pill ${status.notificationPermission ? "is-ok" : "is-danger"}`}>
+              {status.notificationPermission ? "已开启" : "去开启"}
+            </span>
+            <ChevronRight size={16} />
+          </em>
+        </button>
+
+        <button
+          type="button"
+          className="m2-sr"
+          style={{ width: "100%", textAlign: "left", background: "transparent", border: 0 }}
+          onClick={() => {
+            if (isXiaomi && status.ignoringBatteryOptimizations) {
+              window.FangcunAndroidNotifications?.openAppDetailsSettings?.();
+            } else {
+              window.FangcunAndroidNotifications?.requestIgnoreBatteryOptimizations?.();
+            }
+          }}
+        >
+          <span className="m2-si"><Sparkles size={18} /></span>
+          <span className="m2-sr-copy">
+            <strong>省电策略（切后台防断线）</strong>
+            <small>
+              {status.ignoringBatteryOptimizations
+                ? (isXiaomi
+                  ? "已忽略系统省电；小米设备建议同时在最近任务下拉锁定方寸"
+                  : "已设为无限制，切后台可稳定保持推送连接")
+                : (isXiaomi
+                  ? "当前受系统省电限制，小米切后台容易断连，请点此设为无限制"
+                  : "当前受系统电池优化限制，建议点此设为无限制")}
+            </small>
+          </span>
+          <em>
+            <span className={`m2-pill ${status.ignoringBatteryOptimizations ? "is-ok" : "is-wait"}`}>
+              {status.ignoringBatteryOptimizations ? "无限制" : "去设置"}
+            </span>
+            <ChevronRight size={16} />
+          </em>
+        </button>
+
+        <div className="m2-sr">
+          <span className="m2-si"><RefreshCw size={18} /></span>
+          <span className="m2-sr-copy">
+            <strong>后台推送实测</strong>
+            <small>{testHint ?? "点击后立刻切回桌面或锁屏，5 秒后手机会响并弹横幅"}</small>
+          </span>
+          <em style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <button
+              type="button"
+              className="m2-pill"
+              onClick={() => {
+                const ok = window.FangcunAndroidNotifications?.showLocalTestNotification?.();
+                setTestHint(ok ? "已发本地测试通知，如未弹横幅请点上方开启悬浮通知。" : "未获得通知权限，请先开启系统通知。");
+              }}
+            >
+              本地测
+            </button>
+            <button
+              type="button"
+              className="m2-pill is-ok"
+              disabled={testPush.isPending}
+              onClick={() => testPush.mutate()}
+            >
+              {testPush.isPending ? "预约中…" : "5 秒后台测"}
+            </button>
+          </em>
+        </div>
+      </div>
+    </>
+  );
+}
+
+function HostAppsSettings() {
+  const client = useQueryClient();
+  const [busyApp, setBusyApp] = useState<HostAppId | null>(null);
+  const [actionError, setActionError] = useState<unknown>(null);
+  const appsQuery = useQuery({
+    queryKey: ["host-apps"],
+    queryFn: gatewayApi.hostApps,
+    retry: false,
+    refetchInterval: 8_000,
+  });
+
+  const handleAction = async (app: HostAppStatus, action: "start" | "stop") => {
+    setBusyApp(app.id);
+    setActionError(null);
+    try {
+      if (action === "start") {
+        await gatewayApi.startHostApp(app.id);
+      } else {
+        await gatewayApi.stopHostApp(app.id);
+      }
+      await client.invalidateQueries({ queryKey: ["host-apps"] });
+      if (app.id === "dsh") {
+        await client.invalidateQueries({ queryKey: ["dsh-status"] });
+      } else if (app.id === "antigravity") {
+        await client.invalidateQueries({ queryKey: ["antigravity-local"] });
+      } else if (app.id === "codex") {
+        await client.invalidateQueries({ queryKey: ["health"] });
+      }
+    } catch (error) {
+      setActionError(error);
+    } finally {
+      setBusyApp(null);
+    }
+  };
+
+  const apps = appsQuery.data?.apps ?? [];
+  if (appsQuery.isError && apps.length === 0) return null;
+
+  return (
+    <>
+      <div className="m2-sec-label">主机应用与服务</div>
+      <div className="m2-grp">
+        {appsQuery.isLoading && apps.length === 0 ? (
+          <div className="m2-sr">
+            <span className="m2-si"><Monitor size={18} /></span>
+            <span className="m2-sr-copy">
+              <strong>正在检查本机应用…</strong>
+              <small>按需在电脑真实桌面启停</small>
+            </span>
+          </div>
+        ) : (
+          apps.map((app) => {
+            const busy = busyApp === app.id;
+            const icon =
+              app.id === "antigravity"
+                ? <Sparkles size={18} />
+                : app.id === "dsh"
+                  ? <Radio size={18} />
+                  : app.id === "codex"
+                    ? <TerminalSquare size={18} />
+                    : <Monitor size={18} />;
+            const statusText = !app.configured
+              ? "未配置"
+              : app.state === "running"
+                ? (app.canStop && !app.managed ? "外部运行中" : "运行中")
+                : app.state === "starting"
+                  ? "启动中"
+                  : "未运行";
+            const statusClass = !app.configured
+              ? ""
+              : app.state === "running"
+                ? "is-ok"
+                : app.state === "starting"
+                  ? "is-wait"
+                  : "";
+            return (
+              <div className="m2-sr" key={app.id}>
+                <span className="m2-si">{icon}</span>
+                <span className="m2-sr-copy">
+                  <strong>{app.name}</strong>
+                  <small>{app.detail ? `${app.description} · ${app.detail}` : app.description}</small>
+                </span>
+                <em>
+                  {!app.configured ? (
+                    <span className="m2-pill">未配置</span>
+                  ) : app.running && app.canStop && app.managed ? (
+                    <button
+                      type="button"
+                      className="m2-host-app-btn is-stop"
+                      disabled={busy}
+                      onClick={() => void handleAction(app, "stop")}
+                    >
+                      {busy ? "关闭中…" : "停止"}
+                    </button>
+                  ) : app.running ? (
+                    <span className={`m2-pill ${statusClass}`}>{statusText}</span>
+                  ) : (
+                    <button
+                      type="button"
+                      className="m2-host-app-btn"
+                      disabled={busy || !app.canStart}
+                      onClick={() => void handleAction(app, "start")}
+                    >
+                      {busy ? "启动中…" : "启动"}
+                    </button>
+                  )}
+                </em>
+              </div>
+            );
+          })
+        )}
+      </div>
+      {actionError !== null && <InlineError error={actionError} />}
+    </>
+  );
 }
 
 function DesktopHostSettings() {

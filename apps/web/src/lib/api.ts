@@ -4,6 +4,8 @@ import type {
   GatewayEnvelope,
   GatewayErrorBody,
   Health,
+  HostAppId,
+  HostAppStatus,
   PairingResult,
   PendingRequest,
   PendingResolution,
@@ -127,12 +129,47 @@ export async function readGatewayResponseBody<T>(response: Pick<Response, "json"
   }
 }
 
-export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+let inFlightCsrfRefresh: Promise<string | null> | null = null;
+
+/**
+ * Re-syncs the device CSRF token from the same-origin Gateway when the
+ * HttpOnly session cookie is still valid but localStorage lost its copy
+ * (e.g. after a transient 401 from another service or storage eviction).
+ */
+export async function refreshCsrfToken(): Promise<string | null> {
+  if (inFlightCsrfRefresh !== null) return inFlightCsrfRefresh;
+  inFlightCsrfRefresh = (async () => {
+    try {
+      const response = await fetch("/api/v1/auth/csrf", {
+        method: "GET",
+        credentials: "include",
+        cache: "no-store",
+        signal: AbortSignal.timeout(HEALTH_REQUEST_TIMEOUT_MS),
+      });
+      if (!response.ok) return null;
+      const body = await response.json() as GatewayEnvelope<{ csrfToken?: string }> | undefined;
+      const token = body?.data?.csrfToken;
+      if (typeof token === "string" && token.length > 0) {
+        storeCsrfToken(token);
+        return token;
+      }
+      return null;
+    } catch {
+      return null;
+    } finally {
+      inFlightCsrfRefresh = null;
+    }
+  })();
+  return inFlightCsrfRefresh;
+}
+
+export async function request<T>(path: string, init: RequestInit = {}, allowCsrfRetry = true): Promise<T> {
   const headers = new Headers(init.headers);
   const stateChanging = init.method !== undefined && !["GET", "HEAD"].includes(init.method.toUpperCase());
   const isUpload = init.body instanceof FormData;
   const externalSignal = init.signal;
   const signal = externalSignal ?? (isUpload ? undefined : AbortSignal.timeout(stateChanging ? WRITE_REQUEST_TIMEOUT_MS : READ_REQUEST_TIMEOUT_MS));
+  const needsDeviceCsrf = stateChanging && path !== "/pairing/complete" && path !== "/desktop/bootstrap/complete";
   if (stateChanging) {
     const csrf = csrfToken();
     if (csrf !== null) headers.set("X-CSRF-Token", csrf);
@@ -163,7 +200,16 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
   }
   if (!response.ok) {
     const errorCode = body && "error" in body ? body.error.code : undefined;
-    if ((response.status === 401 && path !== "/pairing/complete") || (response.status === 403 && errorCode === "CSRF_DENIED")) {
+    if (response.status === 403 && errorCode === "CSRF_DENIED" && needsDeviceCsrf && allowCsrfRetry) {
+      const refreshed = await refreshCsrfToken();
+      if (refreshed !== null) {
+        return request<T>(path, init, false);
+      }
+    }
+    if (
+      (response.status === 401 && errorCode === "AUTH_REQUIRED" && path !== "/pairing/complete")
+      || (response.status === 403 && errorCode === "CSRF_DENIED")
+    ) {
       clearDeviceSession();
       if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent("fangcun-auth-lost"));
     }
@@ -184,6 +230,15 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
 
 export const gatewayApi = {
   antigravity: () => request<{ url: string | null }>("/integrations/antigravity"),
+  hostApps: () => request<{ apps: HostAppStatus[] }>("/host-apps"),
+  startHostApp: (appId: HostAppId) => request<{ app: HostAppStatus }>(`/host-apps/${encodeURIComponent(appId)}/start`, {
+    method: "POST",
+    body: "{}",
+  }),
+  stopHostApp: (appId: HostAppId) => request<{ app: HostAppStatus }>(`/host-apps/${encodeURIComponent(appId)}/stop`, {
+    method: "POST",
+    body: "{}",
+  }),
   health: () => request<Health>("/health", { signal: AbortSignal.timeout(HEALTH_REQUEST_TIMEOUT_MS) }),
   capabilities: () => request<Record<string, unknown>>("/capabilities"),
   threads: (archived: boolean, searchTerm = "", cursor?: string | null) => {
@@ -265,6 +320,7 @@ export const gatewayApi = {
     attachments?: Array<{ artifactId: string; kind: "image" | "file" }>;
     model?: string;
     effort?: string;
+    priority?: "normal" | "front";
   }, operationId: string) => request<unknown>(`/threads/${encodeURIComponent(threadId)}/turns`, {
     method: "POST",
     body: JSON.stringify({ commandId: operationId, ...input }),
@@ -284,9 +340,17 @@ export const gatewayApi = {
     method: "POST",
     body: JSON.stringify({ commandId: operationId }),
   }),
+  prioritizeQueued: (threadId: string, queueId: string, operationId: string) => request<{ prioritized: boolean; queueId: string }>(`/threads/${encodeURIComponent(threadId)}/queue/${encodeURIComponent(queueId)}/prioritize`, {
+    method: "POST",
+    body: JSON.stringify({ commandId: operationId }),
+  }),
   resolvePending: (requestId: string, resolution: PendingResolution) => request<{ resolved: boolean }>(`/pending/${encodeURIComponent(requestId)}/resolve`, {
     method: "POST",
     body: JSON.stringify(resolution),
+  }),
+  sendTestNotification: (delayMs = 5_000, message?: string) => request<{ scheduled: boolean; delayMs: number; testId: string }>("/notifications/test", {
+    method: "POST",
+    body: JSON.stringify({ delayMs, ...(message ? { message } : {}) }),
   }),
   upload: async (file: File, operationId: string): Promise<Artifact> => {
     const body = new FormData();

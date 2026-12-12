@@ -368,6 +368,13 @@ export class GatewayDatabase {
       .run(new Date().toISOString(), id);
   }
 
+  rotateDeviceCsrf(id: string, csrfHmac: string): boolean {
+    const result = this.#db.prepare(
+      "UPDATE devices SET csrf_hmac = ?, last_seen_at = ? WHERE id = ? AND revoked_at IS NULL",
+    ).run(csrfHmac, new Date().toISOString(), id);
+    return result.changes === 1;
+  }
+
   listDevices(): DeviceRecord[] {
     const rows = this.#db.prepare(`
       SELECT id, name, created_at, last_seen_at, expires_at, revoked_at
@@ -594,17 +601,50 @@ export class GatewayDatabase {
       .run(new Date().toISOString());
   }
 
-  enqueueQueuedSend(record: Omit<QueuedSendRecord, "status" | "createdAt" | "updatedAt" | "nativeQueueId" | "deliveredTurnId">): QueuedSendRecord {
+  enqueueQueuedSend(
+    record: Omit<QueuedSendRecord, "status" | "createdAt" | "updatedAt" | "nativeQueueId" | "deliveredTurnId"> & {
+      priority?: "normal" | "front";
+    },
+  ): QueuedSendRecord {
     const now = new Date().toISOString();
+    let createdAt = now;
+    if (record.priority === "front") {
+      const earliest = this.#db.prepare(`
+        SELECT MIN(created_at) AS min_created_at
+        FROM queued_sends
+        WHERE thread_id = ? AND status = 'queued'
+      `).get(record.threadId) as { min_created_at?: string | null } | undefined;
+      createdAt = earlierIsoTimestamp(earliest?.min_created_at, now);
+    }
     this.#db.prepare(`
       INSERT INTO queued_sends(
         id, thread_id, text, attachments_json, options_json, status, created_at, updated_at, native_queue_id, delivered_turn_id
       ) VALUES (?, ?, ?, ?, ?, 'queued', ?, ?, NULL, NULL)
       ON CONFLICT(id) DO NOTHING
-    `).run(record.id, record.threadId, record.text, JSON.stringify(record.attachments), JSON.stringify(record.options), now, now);
+    `).run(record.id, record.threadId, record.text, JSON.stringify(record.attachments), JSON.stringify(record.options), createdAt, now);
     const queued = this.getQueuedSend(record.id);
     if (queued === null) throw new Error("Could not persist queued send");
     return queued;
+  }
+
+  prioritizeQueuedSend(id: string, threadId: string): boolean {
+    const target = this.getQueuedSend(id);
+    if (target === null || target.threadId !== threadId || target.status !== "queued") return false;
+    const earliest = this.#db.prepare(`
+      SELECT id, created_at
+      FROM queued_sends
+      WHERE thread_id = ? AND status = 'queued'
+      ORDER BY created_at ASC
+      LIMIT 1
+    `).get(threadId) as { id?: string; created_at?: string } | undefined;
+    if (!earliest || earliest.id === id) return true;
+    const now = new Date().toISOString();
+    const frontCreatedAt = earlierIsoTimestamp(earliest.created_at, now);
+    const result = this.#db.prepare(`
+      UPDATE queued_sends SET created_at = ?, updated_at = ?
+      WHERE id = ? AND thread_id = ? AND status = 'queued'
+    `).run(frontCreatedAt, now, id, threadId);
+    return result.changes === 1;
   }
 
   getQueuedSend(id: string): QueuedSendRecord | null {
@@ -676,17 +716,47 @@ export class GatewayDatabase {
     text: string;
     modelId: string | null;
     attachments: AntigravityQueuedSendAttachment[];
+    priority?: "normal" | "front";
   }): AntigravityQueuedSendRecord {
     const now = new Date().toISOString();
+    let createdAt = now;
+    if (record.priority === "front") {
+      const earliest = this.#db.prepare(`
+        SELECT MIN(created_at) AS min_created_at
+        FROM antigravity_queued_sends
+        WHERE conversation_id = ? AND status = 'queued'
+      `).get(record.conversationId) as { min_created_at?: string | null } | undefined;
+      createdAt = earlierIsoTimestamp(earliest?.min_created_at, now);
+    }
     this.#db.prepare(`
       INSERT INTO antigravity_queued_sends(
         id, conversation_id, text, model_id, attachments_json, status, error_message, created_at, updated_at
       ) VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?, ?)
       ON CONFLICT(id) DO NOTHING
-    `).run(record.id, record.conversationId, record.text, record.modelId, JSON.stringify(record.attachments), now, now);
+    `).run(record.id, record.conversationId, record.text, record.modelId, JSON.stringify(record.attachments), createdAt, now);
     const saved = this.getAntigravityQueuedSend(record.id);
     if (saved === null) throw new Error("Could not persist Antigravity queued send");
     return saved;
+  }
+
+  prioritizeAntigravityQueuedSend(id: string, conversationId: string): boolean {
+    const target = this.getAntigravityQueuedSend(id);
+    if (target === null || target.conversationId !== conversationId || target.status !== "queued") return false;
+    const earliest = this.#db.prepare(`
+      SELECT id, created_at
+      FROM antigravity_queued_sends
+      WHERE conversation_id = ? AND status = 'queued'
+      ORDER BY created_at ASC
+      LIMIT 1
+    `).get(conversationId) as { id?: string; created_at?: string } | undefined;
+    if (!earliest || earliest.id === id) return true;
+    const now = new Date().toISOString();
+    const frontCreatedAt = earlierIsoTimestamp(earliest.created_at, now);
+    const result = this.#db.prepare(`
+      UPDATE antigravity_queued_sends SET created_at = ?, updated_at = ?
+      WHERE id = ? AND conversation_id = ? AND status = 'queued'
+    `).run(frontCreatedAt, now, id, conversationId);
+    return result.changes === 1;
   }
 
   getAntigravityQueuedSend(id: string): AntigravityQueuedSendRecord | null {
@@ -892,6 +962,13 @@ function stableJson(value: unknown): string {
     return `{${Object.keys(object).sort().map((key) => `${JSON.stringify(key)}:${stableJson(object[key])}`).join(",")}}`;
   }
   return JSON.stringify(value) ?? "null";
+}
+
+function earlierIsoTimestamp(earliestIso: string | null | undefined, nowIso: string): string {
+  const nowMs = Date.parse(nowIso);
+  const earliestMs = typeof earliestIso === "string" ? Date.parse(earliestIso) : Number.NaN;
+  const baseMs = Number.isFinite(earliestMs) ? Math.min(earliestMs, nowMs) : nowMs;
+  return new Date(baseMs - 1_000).toISOString();
 }
 
 function queuedSendFromRow(row: Record<string, string | null>): QueuedSendRecord {
